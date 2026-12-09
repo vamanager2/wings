@@ -235,7 +235,7 @@ func (e *Environment) Create() error {
 	for key := range confLabels {
 		labels[key] = confLabels[key]
 	}
-	labels["Service"] = "Pterodactyl"
+	labels["Service"] = "VAManager2"
 	labels["ContainerType"] = "server_process"
 
 	conf := &container.Config{
