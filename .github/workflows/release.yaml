@@ -5,7 +5,7 @@ on:
       - "v*"
 jobs:
   linux:
-    name: Linux node
+    name: Linux node and Windows parts
     runs-on: ubuntu-24.04
     steps:
       - name: Code checkout
@@ -20,20 +20,103 @@ jobs:
         run: go test -count=1 ./...
 
       # Release assets read by the Panel's /install-node.sh (NODE_DOWNLOAD_BASE).
-      - name: Build release assets
+      - name: Build Linux release assets
         env:
           CLOUD_BACKEND: ${{ vars.CLOUD_BACKEND || 'https://manager.shiftytech.dev' }}
         run: installer/build-release.sh "${{ github.ref_name }}"
 
+      # The Windows service, tray app and WSL rootfs, staged per edition for Inno Setup.
+      - name: Build Windows parts
+        run: |
+          installer/windows/build-stage.sh dist
+          installer/windows/test-rootfs.sh dist
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux
-          path: dist/*
+          name: release-linux
+          path: |
+            dist/vamanager2-*
+            !dist/vamanager2-rootfs.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-stage
+          path: dist/windows-*
+          if-no-files-found: error
+
+  windows:
+    name: Windows installers
+    needs: [linux]
+    runs-on: windows-2025
+    env:
+      HAS_SIGNING: ${{ secrets.WINDOWS_SIGN_PFX != '' }}
+    steps:
+      - name: Code checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-stage
+          path: dist
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      # Optional: set WINDOWS_SIGN_PFX (base64 .pfx) and WINDOWS_SIGN_PASSWORD to sign the
+      # programs, the installers and their uninstallers.
+      - name: Prepare signing
+        if: env.HAS_SIGNING == 'true'
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\sign.pfx", [Convert]::FromBase64String($env:PFX))
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -like '*\x64\*' } | Sort-Object FullName | Select-Object -Last 1
+          "SIGNTOOL=$($tool.FullName)" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Sign programs
+        if: env.HAS_SIGNING == 'true'
+        shell: pwsh
+        env:
+          PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+        run: |
+          Get-ChildItem dist\windows-*\*.exe | ForEach-Object {
+            & $env:SIGNTOOL sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f "$env:RUNNER_TEMP\sign.pfx" /p $env:PFX_PASSWORD $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+      - name: Build installers
+        shell: pwsh
+        env:
+          PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          foreach ($edition in 'cloud', 'selfhosted') {
+            $isccArgs = @("/DEdition=$edition", "/DAppVersion=$version", "/DStage=$pwd\dist\windows-$edition")
+            if ($env:HAS_SIGNING -eq 'true') {
+              $isccArgs += '/DSign'
+              $isccArgs += "/Ssigntool=`"$env:SIGNTOOL`" sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f `"$env:RUNNER_TEMP\sign.pfx`" /p $env:PFX_PASSWORD `$f"
+            }
+            & $iscc @isccArgs installer\windows\VAManager2Node.iss
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          # Unversioned copies, for .../releases/latest/download/ links (the Panel's
+          # /download/node-windows).
+          Copy-Item "dist\VAManager2-Node-Setup-$version.exe" dist\VAManager2-Node-Setup.exe
+          Copy-Item "dist\VAManager2-Node-Setup-SelfHosted-$version.exe" dist\VAManager2-Node-Setup-SelfHosted.exe
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: dist/VAManager2-Node-Setup-*.exe
           if-no-files-found: error
 
   release:
     name: Publish
-    needs: [linux]
+    needs: [linux, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -43,6 +126,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: release-*
           path: dist
           merge-multiple: true
 

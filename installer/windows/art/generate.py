@@ -17,6 +17,8 @@ from pathlib import Path
 
 from PIL import Image
 
+sys.dont_write_bytecode = True  # do not leave __pycache__ in the panel repo
+
 HERE = Path(__file__).resolve().parent
 brand_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parents[3] / "panel" / "brand"
 spec = importlib.util.spec_from_file_location("brand", brand_dir / "generate.py")
