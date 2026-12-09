@@ -347,6 +347,8 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		"host_port":    api.Port,
 	}).Info("configuring internal webserver")
 
+	startRelay(context.Background())
+
 	// Create a new HTTP server instance to handle inbound requests from the Panel
 	// and external clients.
 	s := router.NewServer(api.Host+":"+strconv.Itoa(api.Port), router.Configure(manager, pclient), config.DefaultTLSConfig)
@@ -449,6 +451,9 @@ func shutdownOnSignal(signals <-chan os.Signal, manager *server.Manager, srv *ht
 	log.WithField("signal", sig.String()).Info("received signal, shutting down")
 	if err := manager.PersistStates(); err != nil {
 		log.WithField("error", err).Warn("failed to persist server states to disk")
+	}
+	if relayManager != nil {
+		relayManager.Stop()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -42,7 +42,10 @@ const (
 	StateMissingAgent  = "missing_agent"  // the agent binary is not installed
 )
 
-var ErrUnknownProvider = errors.New("relay: unknown provider")
+// ErrInvalid wraps configuration errors caused by the request.
+var ErrInvalid = errors.New("relay: invalid configuration")
+
+var ErrUnknownProvider = fmt.Errorf("%w: unknown provider", ErrInvalid)
 
 // Options configures a Manager.
 type Options struct {
@@ -250,7 +253,7 @@ func (m *Manager) Configure(provider string, pangolin *PangolinCredentials) erro
 			return err
 		}
 		if pangolin.SiteID == "" || pangolin.Secret == "" {
-			return errors.New("relay: pangolin site id and secret are required")
+			return fmt.Errorf("%w: pangolin site id and secret are required", ErrInvalid)
 		}
 		sealed, err := m.sealer.seal(pangolin.Secret)
 		if err != nil {
@@ -272,7 +275,7 @@ func (m *Manager) Configure(provider string, pangolin *PangolinCredentials) erro
 func validateEndpoint(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return errors.New("relay: the pangolin endpoint must be an http(s) URL")
+		return fmt.Errorf("%w: the pangolin endpoint must be an http(s) URL", ErrInvalid)
 	}
 	return nil
 }
