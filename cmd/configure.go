@@ -33,7 +33,7 @@ var nodeIdRegex = regexp.MustCompile(`^(\d+)$`)
 
 var configureCmd = &cobra.Command{
 	Use:   "configure",
-	Short: "Use a token to configure wings automatically",
+	Short: "Use a token to configure the node automatically",
 	Run:   configureCmdRun,
 }
 
@@ -158,11 +158,11 @@ func configureCmdRun(cmd *cobra.Command, args []string) {
 	}
 
 	if err := writePanelConfiguration(target, configureArgs.PanelURL, b); err != nil {
-		fmt.Println("Failed to configure wings.\n", err.Error())
+		fmt.Println("Failed to configure the node.\n", err.Error())
 		os.Exit(1)
 	}
 
-	fmt.Println("Successfully configured wings.")
+	fmt.Println("Successfully configured the node.")
 }
 
 // maxConfigurationResponseSize is the largest node configuration that is read
