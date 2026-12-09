@@ -18,6 +18,8 @@ import (
 
 	"github.com/pterodactyl/wings/config"
 	"github.com/pterodactyl/wings/pairing"
+	"github.com/pterodactyl/wings/relay"
+	"github.com/pterodactyl/wings/router"
 	"github.com/pterodactyl/wings/system"
 	"github.com/pterodactyl/wings/tunnel"
 )
@@ -306,4 +308,38 @@ func newResetCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&keepPanel, "keep-panel", false, "keep the stored Panel address (self-hosted)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
 	return cmd
+}
+
+// relayManager runs the relay agent (playit / Pangolin); stopped on shutdown.
+var relayManager *relay.Manager
+
+// startRelay starts the agent of the stored relay provider and exposes the relay to the
+// Panel through the node API. Failures only disable the relay, not the node.
+func startRelay(ctx context.Context) {
+	paths := nodePaths()
+	key, err := pairing.LoadOrCreateIdentity(paths.Identity())
+	if err != nil {
+		log.WithField("error", err).Warn("relay disabled: cannot load the node identity")
+		return
+	}
+	rc := config.Get().Relay
+	host, _ := os.Hostname()
+	m, err := relay.NewManager(relay.Options{
+		Dir:       paths.Dir,
+		RunDir:    "/run/vamanager2/relay",
+		Identity:  key,
+		PlayitCLI: rc.PlayitCLI,
+		Playitd:   rc.Playitd,
+		Pangolin:  rc.Pangolin,
+		AgentName: "vamanager2-" + host,
+		Logf:      func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) },
+	})
+	if err != nil {
+		log.WithField("error", err).Warn("relay disabled")
+		return
+	}
+	m.Start(ctx)
+	relayManager = m
+	router.Relay = m
+	log.WithField("provider", m.Status().Provider).Info("relay started")
 }

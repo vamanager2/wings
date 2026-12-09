@@ -112,6 +112,10 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	protected.POST("/api/servers", postCreateServer)
 	protected.DELETE("/api/transfers/:server", deleteTransfer)
 	protected.POST("/api/deauthorize-user", postDeauthorizeUser)
+	protected.GET("/api/relay", getRelay)
+	protected.PUT("/api/relay", putRelay)
+	protected.POST("/api/relay/playit/link", postRelayPlayitLink)
+	protected.DELETE("/api/relay/playit", deleteRelayPlayit)
 
 	// These are server specific routes, and require that the request be authorized, and
 	// that the server exist on the Daemon.
