@@ -323,16 +323,59 @@ func TestPanelClientNodeKey(t *testing.T) {
 	}
 }
 
-func TestClientIPPrefersCloudflare(t *testing.T) {
+func TestClientIPTrustsHeadersOnlyFromProxies(t *testing.T) {
+	trusted, err := ParseTrustedProxies(DefaultTrustedProxies)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "172.18.0.5:1234"
-	r.Header.Set("X-Forwarded-For", "10.0.0.1")
+	r.Header.Set("X-Forwarded-For", "198.51.100.1")
 	r.Header.Set("CF-Connecting-IP", "203.0.113.7")
-	if ip := ClientIP(r); ip != "203.0.113.7" {
+	if ip := ClientIP(r, trusted); ip != "203.0.113.7" {
 		t.Fatalf("got %s", ip)
 	}
 	r.Header.Del("CF-Connecting-IP")
-	if ip := ClientIP(r); ip != "10.0.0.1" {
+	if ip := ClientIP(r, trusted); ip != "198.51.100.1" {
 		t.Fatalf("got %s", ip)
+	}
+
+	// Straight from the internet: headers are ignored.
+	r.RemoteAddr = "198.51.100.99:5555"
+	r.Header.Set("CF-Connecting-IP", "1.2.3.4")
+	if ip := ClientIP(r, trusted); ip != "198.51.100.99" {
+		t.Fatalf("spoofed header accepted: %s", ip)
+	}
+}
+
+func TestParseTrustedProxies(t *testing.T) {
+	nets, err := ParseTrustedProxies([]string{"10.1.2.3", "2001:db8::1", "192.168.0.0/16", " "})
+	if err != nil || len(nets) != 3 {
+		t.Fatalf("got %v %v", nets, err)
+	}
+	if _, err := ParseTrustedProxies([]string{"nope"}); err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+func TestPublicPathAllowlist(t *testing.T) {
+	allowed := []string{
+		"/api/servers/9a1f2c4e-0000-4000-8000-000000000001/ws",
+		"/download/backup", "/download/file", "/upload/file", "/api/transfers",
+		"/upload/session", "/upload/session/" + strings.Repeat("a", 43),
+	}
+	for _, p := range allowed {
+		if !isPublicPath(p) {
+			t.Errorf("%s should be reachable through the public proxy", p)
+		}
+	}
+	denied := []string{
+		"/api/system", "/api/servers", "/api/servers/9a1f2c4e-0000-4000-8000-000000000001/power",
+		"/upload/session/short", "/upload/session/" + strings.Repeat("a", 43) + "/x", "/api/update",
+	}
+	for _, p := range denied {
+		if isPublicPath(p) {
+			t.Errorf("%s must not be reachable through the public proxy", p)
+		}
 	}
 }

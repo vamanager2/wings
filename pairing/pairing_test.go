@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pterodactyl/wings/tunnel"
 )
 
 var codePattern = regexp.MustCompile(`^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$`)
@@ -447,5 +449,18 @@ func TestCloudEditionUsesFixedPanel(t *testing.T) {
 	}
 	if _, out := c.do("GET", "/setup/api/state", nil); out["panel_locked"] != true {
 		t.Fatalf("state %v", out)
+	}
+}
+
+func TestHelloExplainsCloudflareBlock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Server", "cloudflare")
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	_, err := (&API{PanelURL: srv.URL}).Hello(context.Background())
+	if !errors.Is(err, tunnel.ErrCloudflareBlocked) {
+		t.Fatalf("expected a Cloudflare block, got %v", err)
 	}
 }

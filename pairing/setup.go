@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pterodactyl/wings/tunnel"
 )
 
 //go:embed assets
@@ -427,6 +429,8 @@ func (b *Bootstrap) handlePanel(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ErrNotAPanel):
 			msg = u + " is reachable but is not a VAManager 2.0 Panel."
+		case errors.Is(err, tunnel.ErrCloudflareBlocked):
+			msg = err.Error()
 		case errors.Is(err, ErrPairingClosed):
 			msg = "That Panel does not accept new nodes right now."
 		}
