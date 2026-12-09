@@ -4,11 +4,9 @@ on:
     tags:
       - "v*"
 jobs:
-  release:
-    name: Release
+  linux:
+    name: Linux node
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - name: Code checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -18,30 +16,44 @@ jobs:
         with:
           go-version: 1.27.2
 
-      - name: Build release binaries
-        env:
-          CGO_ENABLED: 0
-        run: |
-          GOARCH=amd64 go build -o dist/wings_linux_amd64 -v -trimpath -ldflags="-s -w -X github.com/pterodactyl/wings/system.Version=${{ github.ref_name }}" github.com/pterodactyl/wings
-          chmod 755 dist/wings_linux_amd64
-          GOARCH=arm64 go build -o dist/wings_linux_arm64 -v -trimpath -ldflags="-s -w -X github.com/pterodactyl/wings/system.Version=${{ github.ref_name }}" github.com/pterodactyl/wings
-          chmod 755 dist/wings_linux_arm64
+      - name: Test
+        run: go test -count=1 ./...
 
-      - name: Create release branch
+      # Release assets read by the Panel's /install-node.sh (NODE_DOWNLOAD_BASE).
+      - name: Build release assets
         env:
-          VERSION: ${{ github.ref_name }}
-        run: |
-          BRANCH=release/${{ env.VERSION }}
-          git config --local user.email "ci@pterodactyl.io"
-          git config --local user.name "Pterodactyl CI"
-          git checkout -b $BRANCH
-          git push -u origin $BRANCH
-          sed -i "s/var Version = \".*\"/var Version = \"${VERSION:1}\"/" system/const.go
-          git add system/const.go
-          git commit -m "ci(release): bump version"
-          git push
+          CLOUD_BACKEND: ${{ vars.CLOUD_BACKEND || 'https://manager.shiftytech.dev' }}
+        run: installer/build-release.sh "${{ github.ref_name }}"
 
-      - name: write changelog
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    needs: [linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Code checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd dist
+          rm -f SHA256SUMS
+          sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
+          cat SHA256SUMS
+
+      - name: Write changelog
         run: |
           sed -n "/^## ${{ github.ref_name }}/,/^## /{/^## /b;p}" CHANGELOG.md > ./RELEASE_CHANGELOG
 
@@ -54,18 +66,3 @@ jobs:
           body_path: ./RELEASE_CHANGELOG
           files: |
             dist/*
-
-      # Hand the tagged version to pterodactyl/pterodactyl-cdn, which publishes
-      # https://cdn.pterodactyl.io/releases/latest.json. It can't read the
-      # version off the API itself, because the release above is still a draft.
-      # GITHUB_TOKEN deliberately cannot be used here: it has no access to
-      # another repository.
-      - name: Update CDN release manifest
-        if: ${{ !contains(github.ref_name, 'rc') && !contains(github.ref_name, 'beta') && !contains(github.ref_name, 'alpha') }}
-        env:
-          GH_TOKEN: ${{ secrets.CDN_DISPATCH_TOKEN }}
-          VERSION: ${{ github.ref_name }}
-        run: |
-          jq -n --arg version "$VERSION" \
-            '{event_type: "release-tagged", client_payload: {component: "wings", version: $version}}' \
-            | gh api repos/pterodactyl/pterodactyl-cdn/dispatches --input -
