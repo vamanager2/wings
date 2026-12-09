@@ -63,6 +63,9 @@ var _writeLock sync.Mutex
 
 // SftpConfiguration defines the configuration of the internal SFTP server.
 type SftpConfiguration struct {
+	// Whether the SFTP server runs at all. Paired VAManager nodes default to off because
+	// they accept no inbound connections; self-hosted Panels can enable an SFTP proxy.
+	Enabled bool `default:"true" json:"enabled" yaml:"enabled"`
 	// The bind address of the SFTP server.
 	Address string `default:"0.0.0.0" json:"bind_address" yaml:"bind_address"`
 	// The bind port of the SFTP server.
@@ -361,6 +364,8 @@ type Configuration struct {
 	AuthenticationToken string `json:"token" yaml:"token"`
 
 	Api    ApiConfiguration    `json:"api" yaml:"api"`
+	// Outbound tunnel to the Panel (VAManager 2.0). Written by pairing.
+	Tunnel TunnelConfiguration `json:"tunnel" yaml:"tunnel"`
 	System SystemConfiguration `json:"system" yaml:"system"`
 	Docker DockerConfiguration `json:"docker" yaml:"docker"`
 
