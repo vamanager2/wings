@@ -366,6 +366,7 @@ type Configuration struct {
 	Api ApiConfiguration `json:"api" yaml:"api"`
 	// Outbound tunnel to the Panel (VAManager 2.0). Written by pairing.
 	Tunnel TunnelConfiguration `json:"tunnel" yaml:"tunnel"`
+	Relay  RelayConfiguration  `json:"relay" yaml:"relay"`
 	System SystemConfiguration `json:"system" yaml:"system"`
 	Docker DockerConfiguration `json:"docker" yaml:"docker"`
 
