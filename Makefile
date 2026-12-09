@@ -1,8 +1,24 @@
 GIT_HEAD = $(shell git rev-parse HEAD | head -c8)
 
-build:
-	GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -gcflags "all=-trimpath=$(pwd)" -o build/vamanager2-node_linux_amd64 -v wings.go
-	GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -gcflags "all=-trimpath=$(pwd)" -o build/vamanager2-node_linux_arm64 -v wings.go
+CLOUD_BACKEND ?= https://manager.shiftytech.dev
+CFG = github.com/pterodactyl/wings/config
+CLOUD_FLAGS = -X $(CFG).Edition=cloud -X $(CFG).BackendURL=$(CLOUD_BACKEND)
+SELF_FLAGS = -X $(CFG).Edition=selfhosted
+
+# Two editions: "cloud" always pairs with CLOUD_BACKEND; "selfhosted" asks for a Panel
+# address in Setup Mode (or `vamanager2-node setup --panel URL`).
+build: build-cloud build-selfhosted
+
+build-cloud:
+	GOOS=linux GOARCH=amd64 go build -ldflags="-s -w $(CLOUD_FLAGS)" -trimpath -o build/vamanager2-node_cloud_linux_amd64 -v wings.go
+	GOOS=linux GOARCH=arm64 go build -ldflags="-s -w $(CLOUD_FLAGS)" -trimpath -o build/vamanager2-node_cloud_linux_arm64 -v wings.go
+
+build-selfhosted:
+	GOOS=linux GOARCH=amd64 go build -ldflags="-s -w $(SELF_FLAGS)" -trimpath -o build/vamanager2-node_linux_amd64 -v wings.go
+	GOOS=linux GOARCH=arm64 go build -ldflags="-s -w $(SELF_FLAGS)" -trimpath -o build/vamanager2-node_linux_arm64 -v wings.go
+
+gateway:
+	GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -trimpath -o build/vamanager2-gateway_linux_amd64 ./gateway/cmd/vamanager2-gateway
 
 debug:
 	go build -ldflags="-X github.com/pterodactyl/wings/system.Version=$(GIT_HEAD)" -o vamanager2-node
@@ -23,4 +39,4 @@ lint:
 clean:
 	rm -rf build/vamanager2-node_*
 
-.PHONY: all build compress clean lint
+.PHONY: all build build-cloud build-selfhosted gateway compress clean lint
