@@ -150,6 +150,18 @@ func forgetPairing(reason error) {
 	log.WithField("reason", reason.Error()).Error("the Panel no longer accepts this node; it will pair again on the next start")
 }
 
+const (
+	relayRunDir     = "/run/vamanager2/relay"
+	relayStatusFile = relayRunDir + "/status.json"
+)
+
+// nodeStatus is what `status --json` prints: the pairing status plus the relay summary
+// while the node runs.
+type nodeStatus struct {
+	pairing.Status
+	Relay *relay.Brief `json:"relay,omitempty"`
+}
+
 func newStatusCommand() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -169,18 +181,19 @@ func newStatusCommand() *cobra.Command {
 				}
 				st.Edition = config.Edition
 			}
+			out := nodeStatus{Status: st, Relay: relay.ReadBrief(relayStatusFile, time.Now())}
 			if asJSON {
-				_ = json.NewEncoder(os.Stdout).Encode(st)
+				_ = json.NewEncoder(os.Stdout).Encode(out)
 				return
 			}
-			printStatus(st)
+			printStatus(out)
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the status as JSON")
 	return cmd
 }
 
-func printStatus(st pairing.Status) {
+func printStatus(st nodeStatus) {
 	line := func(k, v string) {
 		if v != "" {
 			fmt.Printf("  %-14s %s\n", k+":", v)
@@ -202,6 +215,13 @@ func printStatus(st pairing.Status) {
 	}
 	line("Panel", st.PanelURL)
 	line("Node", st.NodeUUID)
+	if st.Relay != nil {
+		relayLine := st.Relay.Provider + " (" + st.Relay.State + ")"
+		if st.Relay.Error != "" {
+			relayLine += ": " + st.Relay.Error
+		}
+		line("Relay", relayLine)
+	}
 	if st.PairingCode != "" {
 		line("Pairing code", st.PairingCode)
 		if !st.CodeExpiresAt.IsZero() {
@@ -326,7 +346,7 @@ func startRelay(ctx context.Context) {
 	host, _ := os.Hostname()
 	m, err := relay.NewManager(relay.Options{
 		Dir:       paths.Dir,
-		RunDir:    "/run/vamanager2/relay",
+		RunDir:    relayRunDir,
 		Identity:  key,
 		PlayitCLI: rc.PlayitCLI,
 		Playitd:   rc.Playitd,
@@ -339,6 +359,7 @@ func startRelay(ctx context.Context) {
 		return
 	}
 	m.Start(ctx)
+	go m.PublishStatus(ctx, relayStatusFile, 10*time.Second)
 	relayManager = m
 	router.Relay = m
 	log.WithField("provider", m.Status().Provider).Info("relay started")
