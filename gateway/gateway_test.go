@@ -323,16 +323,37 @@ func TestPanelClientNodeKey(t *testing.T) {
 	}
 }
 
-func TestClientIPPrefersCloudflare(t *testing.T) {
+func TestClientIPTrustsHeadersOnlyFromProxies(t *testing.T) {
+	trusted, err := ParseTrustedProxies(DefaultTrustedProxies)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "172.18.0.5:1234"
-	r.Header.Set("X-Forwarded-For", "10.0.0.1")
+	r.Header.Set("X-Forwarded-For", "198.51.100.1")
 	r.Header.Set("CF-Connecting-IP", "203.0.113.7")
-	if ip := ClientIP(r); ip != "203.0.113.7" {
+	if ip := ClientIP(r, trusted); ip != "203.0.113.7" {
 		t.Fatalf("got %s", ip)
 	}
 	r.Header.Del("CF-Connecting-IP")
-	if ip := ClientIP(r); ip != "10.0.0.1" {
+	if ip := ClientIP(r, trusted); ip != "198.51.100.1" {
 		t.Fatalf("got %s", ip)
+	}
+
+	// Straight from the internet: headers are ignored.
+	r.RemoteAddr = "198.51.100.99:5555"
+	r.Header.Set("CF-Connecting-IP", "1.2.3.4")
+	if ip := ClientIP(r, trusted); ip != "198.51.100.99" {
+		t.Fatalf("spoofed header accepted: %s", ip)
+	}
+}
+
+func TestParseTrustedProxies(t *testing.T) {
+	nets, err := ParseTrustedProxies([]string{"10.1.2.3", "2001:db8::1", "192.168.0.0/16", " "})
+	if err != nil || len(nets) != 3 {
+		t.Fatalf("got %v %v", nets, err)
+	}
+	if _, err := ParseTrustedProxies([]string{"nope"}); err == nil {
+		t.Fatal("expected an error")
 	}
 }

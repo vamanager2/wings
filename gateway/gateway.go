@@ -19,6 +19,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -52,6 +53,8 @@ var nodeIDPattern = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
 // Config for a gateway.
 type Config struct {
 	Secret string
+	// TrustedProxies whose forwarding headers are believed. Nil means DefaultTrustedProxies.
+	TrustedProxies []*net.IPNet
 	// AllowedOrigins for the node WebSocket upgrade. Nodes are not browsers and send no
 	// Origin, so the default only accepts requests without one.
 	CheckOrigin func(*http.Request) bool
@@ -69,6 +72,9 @@ type Gateway struct {
 // New builds a gateway. resolver supplies node keys; reporter (optional) is told about
 // connects and disconnects.
 func New(cfg Config, resolver tunnel.KeyResolver, reporter Reporter) *Gateway {
+	if cfg.TrustedProxies == nil {
+		cfg.TrustedProxies, _ = ParseTrustedProxies(DefaultTrustedProxies)
+	}
 	if cfg.CheckOrigin == nil {
 		cfg.CheckOrigin = func(r *http.Request) bool { return r.Header.Get("Origin") == "" }
 	}
@@ -76,7 +82,7 @@ func New(cfg Config, resolver tunnel.KeyResolver, reporter Reporter) *Gateway {
 	g.Hub = &tunnel.Hub{
 		Resolver: resolver,
 		Upgrader: websocket.Upgrader{CheckOrigin: cfg.CheckOrigin, ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10},
-		RemoteIP: ClientIP,
+		RemoteIP: func(r *http.Request) string { return ClientIP(r, cfg.TrustedProxies) },
 		Logf:     cfg.Logf,
 	}
 	if reporter != nil {
@@ -187,22 +193,63 @@ func isPublicPath(p string) bool {
 	return false
 }
 
-// ClientIP returns the visitor address, preferring Cloudflare's CF-Connecting-IP.
-func ClientIP(r *http.Request) string {
-	if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); net.ParseIP(ip) != nil {
-		return ip
+// DefaultTrustedProxies are the hops the gateway normally sits behind: the Panel's web
+// server and cloudflared on the same host or Docker network. The gateway itself should
+// never be reachable from the internet directly.
+var DefaultTrustedProxies = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"}
+
+// ParseTrustedProxies turns CIDRs or IPs into networks.
+func ParseTrustedProxies(list []string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for _, s := range list {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if !strings.Contains(s, "/") {
+			if ip := net.ParseIP(s); ip != nil && ip.To4() != nil {
+				s += "/32"
+			} else {
+				s += "/128"
+			}
+		}
+		_, n, err := net.ParseCIDR(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy %q", s)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// ClientIP returns the visitor address. CF-Connecting-IP and X-Forwarded-For are only
+// believed when the request comes from a trusted proxy; anyone else could send them.
+func ClientIP(r *http.Request, trusted []*net.IPNet) string {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		peer = r.RemoteAddr
+	}
+	ip := net.ParseIP(peer)
+	isTrusted := false
+	for _, n := range trusted {
+		if ip != nil && n.Contains(ip) {
+			isTrusted = true
+			break
+		}
+	}
+	if !isTrusted {
+		return peer
+	}
+	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); net.ParseIP(cf) != nil {
+		return cf
 	}
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		first, _, _ := strings.Cut(xff, ",")
-		if ip := strings.TrimSpace(first); net.ParseIP(ip) != nil {
-			return ip
+		if v := strings.TrimSpace(first); net.ParseIP(v) != nil {
+			return v
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return peer
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
