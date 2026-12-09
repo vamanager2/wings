@@ -1,0 +1,18 @@
+[Unit]
+Description=VAManager 2.0 Node
+Documentation=https://github.com/vamanager2/wings
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=root
+ExecStart=/usr/local/bin/vamanager2-node --config /etc/vamanager2/config.yml
+# Exit code 3 (removed from the Panel) also restarts: the node pairs again.
+Restart=always
+RestartSec=5
+LimitNOFILE=1048576
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
