@@ -363,7 +363,7 @@ type Configuration struct {
 	// validate against it.
 	AuthenticationToken string `json:"token" yaml:"token"`
 
-	Api    ApiConfiguration    `json:"api" yaml:"api"`
+	Api ApiConfiguration `json:"api" yaml:"api"`
 	// Outbound tunnel to the Panel (VAManager 2.0). Written by pairing.
 	Tunnel TunnelConfiguration `json:"tunnel" yaml:"tunnel"`
 	System SystemConfiguration `json:"system" yaml:"system"`
