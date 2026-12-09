@@ -123,6 +123,9 @@ func (c *Client) session(ctx context.Context) error {
 		_ = resp.Body.Close()
 	}
 	if err != nil {
+		if block := CloudflareBlock(resp); block != nil {
+			return block
+		}
 		return fmt.Errorf("tunnel: dial: %w", err)
 	}
 

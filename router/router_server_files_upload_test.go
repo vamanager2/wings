@@ -81,6 +81,7 @@ func newUploadTest(t *testing.T, uploadLimit int64, diskLimit int64) *uploadTest
 	cfg.AuthenticationToken = "test-token"
 	cfg.PanelLocation = "http://panel.test"
 	cfg.System.Data = t.TempDir()
+	cfg.System.RootDirectory = t.TempDir()
 	cfg.System.User.Uid = os.Getuid()
 	cfg.System.User.Gid = os.Getgid()
 	cfg.Api.UploadLimit = uploadLimit

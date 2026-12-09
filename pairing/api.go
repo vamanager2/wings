@@ -1,6 +1,8 @@
 package pairing
 
 import (
+	"github.com/pterodactyl/wings/tunnel"
+
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -82,6 +84,9 @@ func (a *API) Hello(ctx context.Context) (HelloInfo, error) {
 		return h, fmt.Errorf("could not reach the Panel: %w", err)
 	}
 	defer resp.Body.Close()
+	if block := tunnel.CloudflareBlock(resp); block != nil {
+		return h, block
+	}
 	if resp.StatusCode != http.StatusOK {
 		return h, ErrNotAPanel
 	}
@@ -195,6 +200,9 @@ func (a *API) Poll(ctx context.Context, c Code, wait time.Duration) (PollResult,
 		return r, err
 	}
 	defer resp.Body.Close()
+	if block := tunnel.CloudflareBlock(resp); block != nil {
+		return r, block
+	}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		return PollResult{Status: "expired"}, nil
 	}
@@ -234,6 +242,9 @@ func (a *API) postJSON(ctx context.Context, path, bearer string, body, out any) 
 		return err
 	}
 	defer resp.Body.Close()
+	if block := tunnel.CloudflareBlock(resp); block != nil {
+		return block
+	}
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("panel returned %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))

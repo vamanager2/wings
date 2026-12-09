@@ -7,15 +7,19 @@
 //	GATEWAY_SECRET        shared secret with the Panel (required, >= 32 chars)
 //	GATEWAY_PANEL_URL     Panel base URL reachable from the gateway (default http://panel)
 //	GATEWAY_HEARTBEAT     heartbeat interval to the Panel (default 60s)
+//	GATEWAY_TRUSTED_PROXIES comma-separated IPs/CIDRs whose CF-Connecting-IP / X-Forwarded-For
+//	                      headers are believed (default: loopback and private ranges)
 package main
 
 import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,7 +46,13 @@ func main() {
 
 	panel := &gateway.PanelClient{BaseURL: env("GATEWAY_PANEL_URL", "http://panel"), Secret: secret}
 	reporter := &gateway.PanelReporter{Panel: panel, Logf: log.Printf}
-	gw := gateway.New(gateway.Config{Secret: secret, Logf: log.Printf}, panel, reporter)
+	var trusted []*net.IPNet
+	if v := os.Getenv("GATEWAY_TRUSTED_PROXIES"); v != "" {
+		if trusted, err = gateway.ParseTrustedProxies(strings.Split(v, ",")); err != nil {
+			log.Fatalf("GATEWAY_TRUSTED_PROXIES: %v", err)
+		}
+	}
+	gw := gateway.New(gateway.Config{Secret: secret, TrustedProxies: trusted, Logf: log.Printf}, panel, reporter)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

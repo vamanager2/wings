@@ -3,7 +3,7 @@ name: Docker
 on:
   push:
     branches:
-      - develop
+      - vamanager2/main
   release:
     types:
       - published
@@ -13,7 +13,7 @@ jobs:
     name: Build and Push
     runs-on: ubuntu-24.04
     # Always run against a tag, even if the commit into the tag has [docker skip] within the commit message.
-    if: "!contains(github.ref, 'develop') || (!contains(github.event.head_commit.message, 'skip docker') && !contains(github.event.head_commit.message, 'docker skip'))"
+    if: "!contains(github.ref, 'vamanager2/main') || (!contains(github.event.head_commit.message, 'skip docker') && !contains(github.event.head_commit.message, 'docker skip'))"
     permissions:
       contents: read
       packages: write
@@ -65,9 +65,9 @@ jobs:
           labels: ${{ steps.docker_meta.outputs.labels }}
           tags: ${{ steps.docker_meta.outputs.tags }}
 
-      - name: Build and Push (develop)
+      - name: Build and Push (main)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        if: "github.event_name == 'push' && contains(github.ref, 'develop')"
+        if: "github.event_name == 'push' && contains(github.ref, 'vamanager2/main')"
         with:
           context: .
           file: ./Dockerfile
