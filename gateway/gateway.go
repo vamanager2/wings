@@ -36,13 +36,15 @@ const (
 	SecretHeader        = "X-Gateway-Secret"
 )
 
-// Paths a browser may reach on a node through the public proxy. All of them are
+// Paths a browser (or another node, for transfers) may reach through the public proxy. All of them are
 // protected by short-lived JWTs that the Panel signs with the node's token.
 var publicPaths = []*regexp.Regexp{
 	regexp.MustCompile(`^/api/servers/[0-9a-fA-F-]{36}/ws$`),
 	regexp.MustCompile(`^/download/backup$`),
 	regexp.MustCompile(`^/download/file$`),
 	regexp.MustCompile(`^/upload/file$`),
+	// Server transfers: the source node pushes the archive to the target node.
+	regexp.MustCompile(`^/api/transfers$`),
 }
 
 var nodeIDPattern = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
