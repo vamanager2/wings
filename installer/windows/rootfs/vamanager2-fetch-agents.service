@@ -1,0 +1,15 @@
+[Unit]
+Description=Download the VAManager 2.0 relay agents (playit, Pangolin)
+Documentation=https://github.com/vamanager2/wings
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Only downloads what is missing or outdated (pinned sha256 digests).
+ExecStart=/usr/local/bin/vamanager2-fetch-agents
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
