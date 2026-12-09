@@ -357,3 +357,25 @@ func TestParseTrustedProxies(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+func TestPublicPathAllowlist(t *testing.T) {
+	allowed := []string{
+		"/api/servers/9a1f2c4e-0000-4000-8000-000000000001/ws",
+		"/download/backup", "/download/file", "/upload/file", "/api/transfers",
+		"/upload/session", "/upload/session/" + strings.Repeat("a", 43),
+	}
+	for _, p := range allowed {
+		if !isPublicPath(p) {
+			t.Errorf("%s should be reachable through the public proxy", p)
+		}
+	}
+	denied := []string{
+		"/api/system", "/api/servers", "/api/servers/9a1f2c4e-0000-4000-8000-000000000001/power",
+		"/upload/session/short", "/upload/session/" + strings.Repeat("a", 43) + "/x", "/api/update",
+	}
+	for _, p := range denied {
+		if isPublicPath(p) {
+			t.Errorf("%s must not be reachable through the public proxy", p)
+		}
+	}
+}
