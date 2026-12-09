@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>VAManager 2.0 Node Setup</title>
+<link rel="icon" href="/setup/assets/icon.svg">
+<style>
+@font-face { font-family: 'Silkscreen'; src: url('/setup/assets/silkscreen.woff2') format('woff2'); font-display: swap; }
+:root {
+  color-scheme: dark;
+  --bg: #1b1d21; --surface: #24272c; --edge: #121316; --well: #121316;
+  --text: #e8e6e1; --muted: #9a9890; --accent: #6fb546; --accent-hover: #7dbf52; --accent-fg: #121316;
+  --danger: #ff8a7a; --hi: rgb(255 255 255 / .10); --lo: rgb(0 0 0 / .45);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #e9e4d8; --surface: #f6f2e8; --edge: #b9ae96; --well: #ddd6c6;
+    --text: #2b2a27; --muted: #55524a; --accent: #4a7f2c; --accent-hover: #447629; --accent-fg: #ffffff;
+    --danger: #a3321f; --hi: rgb(255 255 255 / .7); --lo: rgb(80 66 40 / .22);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+  background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, 'Segoe UI', Roboto, sans-serif; }
+.card { width: 100%; max-width: 520px; background: var(--surface); border: 2px solid var(--edge);
+  box-shadow: inset 2px 2px 0 0 var(--hi), inset -2px -2px 0 0 var(--lo); padding: 28px; }
+header { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
+header img { width: 48px; height: 48px; image-rendering: pixelated; }
+h1, h2, .pixel, button { font-family: 'Silkscreen', monospace; font-weight: 400; }
+h1 { font-size: 20px; margin: 0; line-height: 1.2; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+p { margin: 0 0 14px; }
+.muted { color: var(--muted); font-size: 14px; }
+label { display: block; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+input { width: 100%; padding: 12px; font: inherit; color: var(--text); background: var(--well);
+  border: 2px solid var(--edge); box-shadow: inset 2px 2px 0 0 var(--lo); border-radius: 0; }
+input:focus { outline: none; border-color: var(--accent); }
+button { margin-top: 14px; padding: 10px 16px; font-size: 15px; cursor: pointer; color: var(--accent-fg);
+  background: var(--accent); border: 2px solid var(--edge); border-radius: 0;
+  box-shadow: inset 2px 2px 0 0 var(--hi), inset -2px -2px 0 0 var(--lo); }
+button:hover { background: var(--accent-hover); }
+button:active { transform: translateY(2px); box-shadow: inset 2px 2px 0 0 var(--lo); }
+button.secondary { background: transparent; color: var(--text); box-shadow: none; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.code { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0 16px;
+  padding: 14px 16px; background: var(--well); border: 2px solid var(--edge); }
+.code span { font-family: 'Silkscreen', monospace; font-size: 34px; letter-spacing: .08em; }
+.code button { margin: 0; }
+.error { color: var(--danger); font-size: 14px; min-height: 1.5em; margin-top: 8px; }
+.steps { display: flex; gap: 6px; margin-bottom: 18px; }
+.steps i { flex: 1; height: 8px; background: var(--well); border: 2px solid var(--edge); }
+.steps i.on { background: var(--accent); }
+.light { display: inline-block; width: 10px; height: 10px; background: var(--accent); border: 2px solid var(--edge); margin-right: 8px; vertical-align: -1px; }
+.blink { animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: .35; } }
+[hidden] { display: none !important; }
+ol { padding-left: 20px; margin: 0 0 14px; }
+</style>
+</head>
+<body>
+<main class="card">
+  <header>
+    <img src="/setup/assets/icon.svg" alt="">
+    <div>
+      <h1>VAManager 2.0 Node</h1>
+      <div class="muted">Setup Mode</div>
+    </div>
+  </header>
+  <div class="steps" aria-hidden="true"><i id="s1"></i><i id="s2"></i><i id="s3"></i><i id="s4"></i></div>
+
+  <section id="locked">
+    <h2>Enter the setup code</h2>
+    <p class="muted">It is printed in the node's console (<code>vamanager2-node status</code>) and shown by the Windows installer.</p>
+    <form id="unlock-form">
+      <label for="setup-code">Setup code</label>
+      <input id="setup-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" required>
+      <button type="submit">Continue</button>
+      <div class="error" id="unlock-error" role="alert"></div>
+    </form>
+  </section>
+
+  <section id="panel" hidden>
+    <h2>Which Panel should this node join?</h2>
+    <p class="muted">Enter the address of your VAManager 2.0 Panel.</p>
+    <form id="panel-form">
+      <label for="panel-url">Panel address</label>
+      <input id="panel-url" type="url" inputmode="url" placeholder="https://panel.example.com" required>
+      <button type="submit" id="panel-submit">Check Panel</button>
+      <div class="error" id="panel-error" role="alert"></div>
+    </form>
+  </section>
+
+  <section id="pairing" hidden>
+    <h2>Pair this node</h2>
+    <ol class="muted">
+      <li>Open <a id="panel-link" href="#" target="_blank" rel="noopener">your Panel</a> and go to <b>Nodes &rarr; Add node</b>.</li>
+      <li>Enter this pairing code, then pick a name and location.</li>
+    </ol>
+    <div class="code"><span id="pair-code" aria-live="polite">----</span><button type="button" class="secondary" id="copy">Copy</button></div>
+    <p class="muted"><span class="light blink"></span>Waiting for the code to be claimed&hellip; A new code appears automatically if this one expires (<span id="expires"></span>).</p>
+    <button type="button" class="secondary" id="change-panel">Use a different Panel</button>
+  </section>
+
+  <section id="done" hidden>
+    <h2><span class="light"></span>Connected!</h2>
+    <p>This node is paired with <b id="done-panel"></b> and connected. Setup Mode has turned itself off.</p>
+    <p class="muted">You can close this page and manage the node from your Panel.</p>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const show = (id, step) => {
+    for (const s of ['locked', 'panel', 'pairing', 'done']) $(s).hidden = s !== id;
+    for (let i = 1; i <= 4; i++) $('s' + i).classList.toggle('on', i <= step);
+  };
+  const api = async (path, body) => {
+    const res = await fetch('/setup/api/' + path, {
+      method: body ? 'POST' : 'GET', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) throw new Error(data.error || ('Request failed (' + res.status + ')'));
+    return data;
+  };
+
+  let timer = null;
+  const render = (st) => {
+    if (st.phase === 'connected' || st.phase === 'connecting') {
+      $('done-panel').textContent = st.panel_url || 'your Panel';
+      show('done', 4);
+      clearInterval(timer);
+      return;
+    }
+    if (st.phase === 'pairing' && st.pairing_code) {
+      $('pair-code').textContent = st.pairing_code;
+      $('panel-link').href = st.panel_url || '#';
+      $('change-panel').hidden = !!st.panel_locked;
+      $('expires').textContent = st.code_expires_at ? 'expires ' + new Date(st.code_expires_at).toLocaleTimeString() : 'valid for 15 minutes';
+      show('pairing', 3);
+      return;
+    }
+    if (st.error) $('panel-error').textContent = st.error;
+    show('panel', 2);
+  };
+  const refresh = async () => {
+    try { render(await api('state')); } catch (e) { if (/locked|unauthor/i.test(e.message)) { show('locked', 1); clearInterval(timer); timer = null; } }
+  };
+  const start = () => { refresh(); if (!timer) timer = setInterval(refresh, 2000); };
+
+  $('unlock-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('unlock-error').textContent = '';
+    try { await api('unlock', { code: $('setup-code').value }); start(); }
+    catch (err) { $('unlock-error').textContent = err.message; }
+  });
+  $('panel-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('panel-error').textContent = '';
+    $('panel-submit').disabled = true;
+    $('panel-submit').textContent = 'Checking...';
+    try { render(await api('panel', { url: $('panel-url').value })); }
+    catch (err) { $('panel-error').textContent = err.message; }
+    finally { $('panel-submit').disabled = false; $('panel-submit').textContent = 'Check Panel'; }
+  });
+  $('change-panel').addEventListener('click', () => show('panel', 2));
+  $('copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('pair-code').textContent); $('copy').textContent = 'Copied'; setTimeout(() => ($('copy').textContent = 'Copy'), 1500); } catch (_) {}
+  });
+
+  show('locked', 1);
+  refresh().then(() => { if (!$('locked').hidden) return; start(); });
+})();
+</script>
+</body>
+</html>

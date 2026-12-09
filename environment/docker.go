@@ -71,6 +71,9 @@ func ConfigureDocker(ctx context.Context) error {
 
 // Creates a new network on the machine if one does not exist already.
 func createDockerNetwork(ctx context.Context, cli *client.Client) error {
+	if err := chooseFreeSubnet(ctx, cli); err != nil {
+		return err
+	}
 	nw := config.Get().Docker.Network
 	enableIPv6 := true
 	_, err := cli.NetworkCreate(ctx, nw.Name, network.CreateOptions{
@@ -103,6 +106,32 @@ func createDockerNetwork(ctx context.Context, cli *client.Client) error {
 		config.Update(func(c *config.Configuration) {
 			c.Docker.Network.Interface = c.Docker.Network.Interfaces.V4.Gateway
 		})
+	}
+	return nil
+}
+
+// chooseFreeSubnet moves the node network off the default subnet when something on the
+// machine already uses it. A subnet the operator configured is never changed.
+func chooseFreeSubnet(ctx context.Context, cli *client.Client) error {
+	v4 := config.Get().Docker.Network.Interfaces.V4
+	if v4.Subnet != DefaultV4Subnet {
+		return nil
+	}
+	used, err := usedSubnets(ctx, cli)
+	if err != nil || !subnetInUse(v4.Subnet, used) {
+		return nil
+	}
+	subnet, gateway, ok := PickFreeSubnet(used)
+	if !ok {
+		return errors.New("environment/docker: no free subnet for the node network; set docker.network.interfaces.v4 in the configuration")
+	}
+	log.WithFields(log.Fields{"taken": v4.Subnet, "subnet": subnet}).Info("default docker subnet is in use on this machine, using a free one")
+	config.Update(func(c *config.Configuration) {
+		c.Docker.Network.Interfaces.V4.Subnet = subnet
+		c.Docker.Network.Interfaces.V4.Gateway = gateway
+	})
+	if err := config.WriteToDisk(config.Get()); err != nil {
+		log.WithField("error", err).Warn("could not save the chosen docker subnet to the configuration file")
 	}
 	return nil
 }

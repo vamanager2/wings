@@ -50,6 +50,10 @@ var rootCommand = &cobra.Command{
 	Use:   "vamanager2-node",
 	Short: "Runs the VAManager 2.0 node: controls game servers for a VAManager 2.0 Panel.",
 	PreRun: func(cmd *cobra.Command, args []string) {
+		// A node without a configuration pairs with its Panel first.
+		if !pairIfNeeded() {
+			os.Exit(0)
+		}
 		initConfig()
 		initLogging()
 		if tls, _ := cmd.Flags().GetBool("auto-tls"); tls {
@@ -87,10 +91,14 @@ func init() {
 	rootCommand.Flags().Bool("auto-tls", false, "pass in order to have the node generate and manage its own SSL certificates using Let's Encrypt")
 	rootCommand.Flags().String("tls-hostname", "", "required with --auto-tls, the FQDN for the generated SSL certificate")
 	rootCommand.Flags().Bool("ignore-certificate-errors", false, "ignore certificate verification errors when executing API calls")
+	rootCommand.Flags().StringVar(&setupListen, "setup-listen", setupListen, "address for the Setup Mode page while the node is not paired (\"-\" to disable)")
 
 	rootCommand.AddCommand(versionCommand)
 	rootCommand.AddCommand(configureCmd)
 	rootCommand.AddCommand(newDiagnosticsCommand())
+	rootCommand.AddCommand(newStatusCommand())
+	rootCommand.AddCommand(newSetupCommand())
+	rootCommand.AddCommand(newResetCommand())
 }
 
 func rootCmdRun(cmd *cobra.Command, _ []string) {
@@ -292,6 +300,10 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	log.WithFields(log.Fields{"http": httpConnections, "sftp": sftpConnections}).Info("limiting the number of open connections, raise the open file limit for vamanager2-node to allow more")
 
 	go func() {
+		if !config.Get().System.Sftp.Enabled {
+			log.Info("sftp server disabled in configuration")
+			return
+		}
 		// Run the SFTP server.
 		srv := sftp.New(manager)
 		srv.MaxConnections = sftpConnections
@@ -338,9 +350,29 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	// Create a new HTTP server instance to handle inbound requests from the Panel
 	// and external clients.
 	s := router.NewServer(api.Host+":"+strconv.Itoa(api.Port), router.Configure(manager, pclient), config.DefaultTLSConfig)
-	listener, err := net.Listen("tcp", s.Addr)
-	if err != nil {
-		log.WithField("error", err).Fatal("failed to configure HTTP server")
+	var listener net.Listener
+	if config.Get().Tunnel.Enabled {
+		// Paired nodes open no port: the Panel reaches the API through the outbound tunnel,
+		// which is already encrypted end to end by the wss connection.
+		autotls = false
+		tl, err := startTunnel(context.Background(), func(reason error) {
+			forgetPairing(reason)
+			if err := manager.PersistStates(); err != nil {
+				log.WithField("error", err).Warn("failed to persist server states to disk")
+			}
+			// Exit non-zero so the service manager restarts the node into pairing.
+			os.Exit(3)
+		})
+		if err != nil {
+			log.WithField("error", err).Fatal("failed to start the tunnel to the Panel")
+		}
+		listener = tl
+	} else {
+		l, err := net.Listen("tcp", s.Addr)
+		if err != nil {
+			log.WithField("error", err).Fatal("failed to configure HTTP server")
+		}
+		listener = l
 	}
 	listener = network.LimitListener(listener, httpConnections, "http")
 
@@ -398,7 +430,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 
 	// Check if main http server should run with TLS. Otherwise, reset the TLS
 	// config on the server and then serve it over normal HTTP.
-	if api.Ssl.Enabled {
+	if api.Ssl.Enabled && !config.Get().Tunnel.Enabled {
 		if err := s.ServeTLS(listener, api.Ssl.CertificateFile, api.Ssl.KeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.WithFields(log.Fields{"auto_tls": false, "error": err}).Fatal("failed to configure HTTPS server")
 		}
