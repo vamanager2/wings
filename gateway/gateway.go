@@ -44,6 +44,10 @@ var publicPaths = []*regexp.Regexp{
 	regexp.MustCompile(`^/download/backup$`),
 	regexp.MustCompile(`^/download/file$`),
 	regexp.MustCompile(`^/upload/file$`),
+	// Chunked uploads: the session is created with the upload JWT, its random id then
+	// authorizes the chunks.
+	regexp.MustCompile(`^/upload/session$`),
+	regexp.MustCompile(`^/upload/session/[A-Za-z0-9_-]{43}$`),
 	// Server transfers: the source node pushes the archive to the target node.
 	regexp.MustCompile(`^/api/transfers$`),
 }

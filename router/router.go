@@ -87,6 +87,11 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	router.GET("/download/backup", getDownloadBackup)
 	router.GET("/download/file", getDownloadFile)
 	router.POST("/upload/file", postServerUploadFiles)
+	// Chunked uploads for clients behind proxies that limit request bodies (Cloudflare).
+	router.POST("/upload/session", postUploadSession)
+	router.GET("/upload/session/:id", getUploadSession)
+	router.PUT("/upload/session/:id", putUploadChunk)
+	router.DELETE("/upload/session/:id", deleteUploadSession)
 
 	// This route is special it sits above all the other requests because we are
 	// using a JWT to authorize access to it, therefore it needs to be publicly
