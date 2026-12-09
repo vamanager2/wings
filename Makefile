@@ -39,4 +39,7 @@ lint:
 clean:
 	rm -rf build/vamanager2-node_*
 
-.PHONY: all build build-cloud build-selfhosted gateway compress clean lint
+.PHONY: all build build-cloud build-selfhosted gateway compress clean lint release
+# Release assets for the node installers (dist/), as CI publishes them.
+release:
+	installer/build-release.sh $(GIT_HEAD) $(CLOUD_BACKEND)

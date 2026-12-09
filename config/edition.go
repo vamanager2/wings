@@ -36,10 +36,11 @@ type TunnelConfiguration struct {
 	URL string `json:"url" yaml:"url"`
 }
 
-// RelayConfiguration locates the relay agents (see package relay). The installer puts
-// them next to vamanager2-node; names without a slash are looked up in PATH.
+// RelayConfiguration locates the relay agents (see package relay). The installers put
+// them in /usr/local/lib/vamanager2/bin (vamanager2-fetch-agents); names without a slash
+// are looked up in PATH.
 type RelayConfiguration struct {
-	PlayitCLI string `default:"playit" json:"playit_cli" yaml:"playit_cli"`
-	Playitd   string `default:"playitd" json:"playitd" yaml:"playitd"`
-	Pangolin  string `default:"pangolin" json:"pangolin" yaml:"pangolin"`
+	PlayitCLI string `default:"/usr/local/lib/vamanager2/bin/playit" json:"playit_cli" yaml:"playit_cli"`
+	Playitd   string `default:"/usr/local/lib/vamanager2/bin/playitd" json:"playitd" yaml:"playitd"`
+	Pangolin  string `default:"/usr/local/lib/vamanager2/bin/pangolin" json:"pangolin" yaml:"pangolin"`
 }
