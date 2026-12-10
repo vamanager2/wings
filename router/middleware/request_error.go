@@ -118,7 +118,10 @@ func (re *RequestError) asFilesystemError() (int, string) {
 	if err == nil {
 		return 0, ""
 	}
+	// errors.Is also catches a plain ENOENT from the ufs layer (e.g. openat2), which is
+	// not wrapped as a filesystem.Error.
 	if filesystem.IsErrorCode(err, filesystem.ErrNotExist) ||
+		errors.Is(err, ufs.ErrNotExist) ||
 		filesystem.IsErrorCode(err, filesystem.ErrCodePathResolution) ||
 		strings.Contains(err.Error(), "resolves to a location outside the server root") {
 		return http.StatusNotFound, "The requested resources was not found on the system."
