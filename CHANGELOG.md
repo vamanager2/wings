@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.0.0
+First release of the VAManager 2.0 node, based on Pterodactyl Wings 1.x.
+
+### Added
+* Outbound tunnel to the Panel's gateway: the node opens no ports.
+* Pairing codes and Setup Mode (`:8099/setup`); `vamanager2-node status`, `setup` and `reset` commands.
+* Relay agents for public game addresses (playit.gg, Pangolin), downloaded from their official releases.
+* Linux installer assets for amd64 and arm64, cloud and self-hosted editions.
+* Windows node: a service that runs the node in WSL 2, a tray icon, a local status page and Inno Setup installers.
+* `vamanager2-gateway`, which holds node tunnels for the Panel.
+* Minecraft player list endpoint (server list ping, plus RCON for the full list).
+
 ## v1.12.3
 ### Fixed
 * Support properly restricting configuration in egg templating
