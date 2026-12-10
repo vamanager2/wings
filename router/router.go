@@ -128,6 +128,7 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 		server.GET("/logs", getServerLogs)
 		server.POST("/power", postServerPower)
 		server.POST("/commands", postServerCommands)
+		server.GET("/minecraft/players", getServerMinecraftPlayers)
 		server.POST("/install", postServerInstall)
 		server.POST("/reinstall", postServerReinstall)
 		server.POST("/sync", postServerSync)
