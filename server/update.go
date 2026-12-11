@@ -3,7 +3,7 @@ package server
 import (
 	"time"
 
-	"github.com/pterodactyl/wings/environment/docker"
+	"github.com/pterodactyl/wings/remote"
 
 	"github.com/pterodactyl/wings/environment"
 )
@@ -31,10 +31,13 @@ func (s *Server) SyncWithEnvironment() {
 		Labels:      cfg.Labels,
 	})
 
-	// For Docker specific environments we also want to update the configured image
-	// and stop configuration.
-	if e, ok := s.Environment.(*docker.Environment); ok {
-		s.Log().Debug("syncing stop configuration with configured docker environment")
+	// Docker and native environments also want the configured image and stop
+	// configuration.
+	if e, ok := s.Environment.(interface {
+		SetImage(string)
+		SetStopConfiguration(remote.ProcessStopConfiguration)
+	}); ok {
+		s.Log().Debug("syncing stop configuration with configured environment")
 		e.SetImage(cfg.Container.Image)
 		e.SetStopConfiguration(s.ProcessConfiguration().Stop)
 	}

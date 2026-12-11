@@ -55,7 +55,15 @@ type System struct {
 	OSType        string `json:"os_type"`
 }
 
+// DockerEnabled is false on a native node, where servers run as plain
+// processes and there is no Docker to ask about.
+var DockerEnabled = true
+
 func GetSystemInformation() (*Information, error) {
+	if !DockerEnabled {
+		return nativeSystemInformation(), nil
+	}
+
 	k, err := kernel.GetKernelVersion()
 	if err != nil {
 		return nil, err
@@ -120,6 +128,31 @@ func GetSystemInformation() (*Information, error) {
 			OSType:        runtime.GOOS,
 		},
 	}, nil
+}
+
+// nativeSystemInformation describes a native node, which has no Docker.
+func nativeSystemInformation() *Information {
+	var kv string
+	if k, err := kernel.GetKernelVersion(); err == nil {
+		kv = k.String()
+	}
+	name := runtime.GOOS
+	if release, err := osrelease.Read(); err == nil && release["PRETTY_NAME"] != "" {
+		name = release["PRETTY_NAME"]
+	} else if runtime.GOOS == "windows" {
+		name = "Windows"
+	}
+	return &Information{
+		Version: Version,
+		System: System{
+			Architecture:  runtime.GOARCH,
+			CPUThreads:    runtime.NumCPU(),
+			MemoryBytes:   int64(TotalMemory()), //nolint:gosec // memory sizes fit
+			KernelVersion: kv,
+			OS:            name,
+			OSType:        runtime.GOOS,
+		},
+	}
 }
 
 func GetDockerInfo(ctx context.Context) (types.Version, system.Info, error) {

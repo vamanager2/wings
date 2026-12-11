@@ -159,10 +159,19 @@ func (m *Manager) Remove(filter func(match *Server) bool) {
 // at once. It is fine if this file falls slightly out of sync, it is just here
 // to make recovering from an unexpected system reboot a little easier.
 func (m *Manager) PersistStates() error {
+	return writeStates(m.States())
+}
+
+// States returns the current state of every server.
+func (m *Manager) States() map[string]string {
 	states := map[string]string{}
 	for _, s := range m.All() {
 		states[s.ID()] = s.Environment.State()
 	}
+	return states
+}
+
+func writeStates(states map[string]string) error {
 	data, err := json.Marshal(states)
 	if err != nil {
 		return errors.WithStack(err)
@@ -217,9 +226,6 @@ func (m *Manager) InitServer(uuid string, data remote.ServerConfigurationRespons
 		return nil, errors.WithStackIf(err)
 	}
 
-	// Right now we only support a Docker based environment, so I'm going to hard code
-	// this logic in. When we're ready to support other environment we'll need to make
-	// some modifications here, obviously.
 	settings := environment.Settings{
 		Mounts:      s.Mounts(),
 		Allocations: s.cfg.Allocations,
@@ -228,13 +234,18 @@ func (m *Manager) InitServer(uuid string, data remote.ServerConfigurationRespons
 	}
 
 	envCfg := environment.NewConfiguration(settings, s.GetEnvironmentVariables())
-	meta := docker.Metadata{
-		Image: s.Config().Container.Image,
-	}
-
-	if env, err := docker.New(s.ID(), &meta, envCfg); err != nil {
-		return nil, err
+	if NativeProcesses() {
+		// A native node runs the server as a process of its own (Windows).
+		s.Environment = newNativeEnvironment(s, envCfg)
+		s.StartEventListeners()
 	} else {
+		meta := docker.Metadata{
+			Image: s.Config().Container.Image,
+		}
+		env, err := docker.New(s.ID(), &meta, envCfg)
+		if err != nil {
+			return nil, err
+		}
 		s.Environment = env
 		s.StartEventListeners()
 	}

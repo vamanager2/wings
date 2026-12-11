@@ -21,7 +21,6 @@ import (
 
 	"github.com/pterodactyl/wings/config"
 	"github.com/pterodactyl/wings/environment"
-	"github.com/pterodactyl/wings/environment/docker"
 	"github.com/pterodactyl/wings/router/tokens"
 	"github.com/pterodactyl/wings/server"
 )
@@ -514,7 +513,7 @@ func (h *Handler) HandleInbound(ctx context.Context, m Message) error {
 			//
 			//  Or maybe just an IsBooted function?
 			if h.server.Environment.State() == environment.ProcessStartingState {
-				if e, ok := h.server.Environment.(*docker.Environment); ok {
+				if e, ok := h.server.Environment.(interface{ IsAttached() bool }); ok {
 					if !e.IsAttached() {
 						return nil
 					}

@@ -122,22 +122,26 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		log.WithField("error", err).Fatal("failed to configure system directories for vamanager2")
 		return
 	}
-	if err := config.EnsurePterodactylUser(); err != nil {
-		log.WithField("error", err).Fatal("failed to create vamanager2 system user")
-		return
-	}
-	if err := config.ConfigurePasswd(); err != nil {
-		log.WithField("error", err).Fatal("failed to configure container passwd file")
-		return
-	}
-	log.WithFields(log.Fields{
-		"username": config.Get().System.Username,
-		"uid":      config.Get().System.User.Uid,
-		"gid":      config.Get().System.User.Gid,
-	}).Info("configured system user successfully")
-	if err := config.EnableLogRotation(); err != nil {
-		log.WithField("error", err).Fatal("failed to configure log rotation on the system")
-		return
+	// A native Windows node runs servers as plain processes: there is no
+	// container user, passwd file or logrotate to set up.
+	if !config.NativeProcesses() {
+		if err := config.EnsurePterodactylUser(); err != nil {
+			log.WithField("error", err).Fatal("failed to create vamanager2 system user")
+			return
+		}
+		if err := config.ConfigurePasswd(); err != nil {
+			log.WithField("error", err).Fatal("failed to configure container passwd file")
+			return
+		}
+		log.WithFields(log.Fields{
+			"username": config.Get().System.Username,
+			"uid":      config.Get().System.User.Uid,
+			"gid":      config.Get().System.User.Gid,
+		}).Info("configured system user successfully")
+		if err := config.EnableLogRotation(); err != nil {
+			log.WithField("error", err).Fatal("failed to configure log rotation on the system")
+			return
+		}
 	}
 
 	t := config.Get().Token
@@ -154,15 +158,21 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		return
 	}
 
+	if config.NativeProcesses() {
+		setupNativeNode()
+	}
+
 	manager, err := server.NewManager(cmd.Context(), pclient)
 	if err != nil {
 		log.WithField("error", err).Fatal("failed to load server configurations")
 		return
 	}
 
-	if err := environment.ConfigureDocker(cmd.Context()); err != nil {
-		log.WithField("error", err).Fatal("failed to configure docker environment")
-		return
+	if !config.NativeProcesses() {
+		if err := environment.ConfigureDocker(cmd.Context()); err != nil {
+			log.WithField("error", err).Fatal("failed to configure docker environment")
+			return
+		}
 	}
 
 	if err := config.WriteToDisk(config.Get()); err != nil {
@@ -383,6 +393,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	// Wings next starts.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	notifyStopOnStdinClose(signals)
 	go shutdownOnSignal(signals, manager, s)
 
 	profile, _ := cmd.Flags().GetBool("pprof")
@@ -455,6 +466,12 @@ func shutdownOnSignal(signals <-chan os.Signal, manager *server.Manager, srv *ht
 	if relayManager != nil {
 		relayManager.Stop()
 	}
+	// Servers on a native node are processes of the node and cannot outlive
+	// it: stop them cleanly first, keeping their saved states so that they
+	// start again with the node.
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 90*time.Second)
+	manager.StopNativeServers(stopCtx, 60*time.Second)
+	stopCancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
