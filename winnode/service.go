@@ -45,7 +45,10 @@ type Service struct {
 	// Agents are the relay agents to keep installed in AgentsDir.
 	Agents    []Agent
 	AgentsDir string
-	Logf      func(string, ...any)
+	// Prerequisites installs what game servers need from Windows (the Visual C++
+	// runtime), if missing. Like the agents, it is retried hourly while it fails.
+	Prerequisites func(ctx context.Context) error
+	Logf          func(string, ...any)
 
 	PollInterval time.Duration
 	// RestartDelay is the pause before the node is started again after it exited; it
@@ -197,18 +200,28 @@ func (s *Service) prepare() error {
 	return nil
 }
 
-// keepAgents installs missing relay agents (the installer normally has), trying again
-// every hour while it fails: the node runs without them, in Direct mode.
+// keepAgents installs missing relay agents and prerequisites (the installer normally
+// has), trying again every hour while it fails: the node runs without the agents, in
+// Direct mode, and only Bedrock servers need the prerequisites.
 func (s *Service) keepAgents(ctx context.Context) {
-	if len(s.Agents) == 0 {
+	if len(s.Agents) == 0 && s.Prerequisites == nil {
 		return
 	}
 	for ctx.Err() == nil {
-		err := FetchAgents(ctx, nil, s.AgentsDir, s.Agents, s.Logf)
+		var errs []error
+		if len(s.Agents) > 0 {
+			if err := FetchAgents(ctx, nil, s.AgentsDir, s.Agents, s.Logf); err != nil {
+				errs = append(errs, fmt.Errorf("installing the relay agents: %w", err))
+			}
+		}
+		if s.Prerequisites != nil {
+			errs = append(errs, s.Prerequisites(ctx))
+		}
+		err := errors.Join(errs...)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		s.Logf("installing the relay agents failed (trying again in an hour): %v", err)
+		s.Logf("%v (trying again in an hour)", err)
 		sleepCtx(ctx, time.Hour)
 	}
 }

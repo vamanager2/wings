@@ -65,6 +65,10 @@ func (p Paths) Volumes() string { return filepath.Join(p.Data, "volumes") }
 func (p Paths) Distro() string  { return filepath.Join(p.Data, "distro") }
 func (p Paths) Migrate() string { return filepath.Join(p.Data, "migrate") }
 
+// Tmp holds downloads the service runs, such as the Visual C++ installer. Like
+// the rest of Data, only SYSTEM and Administrators may write to it.
+func (p Paths) Tmp() string { return filepath.Join(p.Data, "tmp") }
+
 // Config is written by `vamanager2-node-svc install` (the installer).
 type Config struct {
 	Edition    string `json:"edition"`             // cloud | selfhosted
