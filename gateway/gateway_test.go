@@ -84,6 +84,12 @@ func nodeAPI(t *testing.T, seen chan<- *http.Request) http.Handler {
 		}
 		_, _ = io.WriteString(w, `{"version":"test"}`)
 	})
+	mux.HandleFunc("/api/transfers", func(w http.ResponseWriter, r *http.Request) {
+		if seen != nil {
+			seen <- r.Clone(context.Background())
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
 	mux.HandleFunc("/download/file", func(w http.ResponseWriter, r *http.Request) {
 		if seen != nil {
 			seen <- r.Clone(context.Background())
@@ -232,6 +238,31 @@ func TestPublicProxyStripsPanelCredentials(t *testing.T) {
 	}
 	if r.URL.Query().Get("token") != "jwt" {
 		t.Fatal("download token must be passed through")
+	}
+}
+
+// A transfer reaches a tunnel node through the public proxy, authenticated by the transfer
+// JWT in the Authorization header. Anything that is not a JWT is still dropped.
+func TestPublicProxyPassesTransferToken(t *testing.T) {
+	seen := make(chan *http.Request, 1)
+	e := setup(t, seen)
+	const jwt = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+	for _, tc := range []struct{ path, auth, want string }{
+		{"/api/transfers", jwt, jwt},
+		{"/api/transfers", "Bearer ptlc_user-api-key", ""},
+		{"/download/file", jwt, ""},
+	} {
+		resp, _ := do(t, "POST", e.server.URL+"/api/node-proxy/"+nodeID+tc.path, map[string]string{
+			"Authorization": tc.auth, "Cookie": "pterodactyl_session=secret",
+		})
+		resp.Body.Close()
+		r := <-seen
+		if got := r.Header.Get("Authorization"); got != tc.want {
+			t.Errorf("%s with %q: node got Authorization %q, want %q", tc.path, tc.auth, got, tc.want)
+		}
+		if r.Header.Get("Cookie") != "" {
+			t.Errorf("%s: cookie reached the node", tc.path)
+		}
 	}
 }
 
