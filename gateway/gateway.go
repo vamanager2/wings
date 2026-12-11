@@ -48,8 +48,12 @@ var publicPaths = []*regexp.Regexp{
 	// authorizes the chunks.
 	regexp.MustCompile(`^/upload/session$`),
 	regexp.MustCompile(`^/upload/session/[A-Za-z0-9_-]{43}$`),
-	// Server transfers: the source node pushes the archive to the target node.
+	// Server transfers: the source node pushes the archive to the target node, in one
+	// request or, through a session created with the transfer JWT, in chunks.
 	regexp.MustCompile(`^/api/transfers$`),
+	regexp.MustCompile(`^/api/transfers/session$`),
+	regexp.MustCompile(`^/api/transfers/session/[A-Za-z0-9_-]{43}$`),
+	regexp.MustCompile(`^/api/transfers/session/[A-Za-z0-9_-]{43}/(complete|abort)$`),
 }
 
 var nodeIDPattern = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
@@ -159,7 +163,7 @@ func (g *Gateway) publicProxy(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del("Cookie")
 	r.Header.Del("Authorization")
 	r.Header.Del("X-XSRF-TOKEN")
-	if path == "/api/transfers" && bearerJWT.MatchString(auth) {
+	if (path == "/api/transfers" || path == "/api/transfers/session") && bearerJWT.MatchString(auth) {
 		r.Header.Set("Authorization", auth)
 	}
 	g.forward(w, r, node, path)
