@@ -11,18 +11,22 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/pterodactyl/wings/environment/native"
+	"github.com/pterodactyl/wings/internal/winacct"
 )
 
-// UninstallAll is run by the uninstaller (as an administrator): the service unpairs the
-// node and removes its firewall/port rules, then the service is deleted. With purge the
-// distro (all game server data), the service account and %ProgramData%\VAManager2 go too.
+// UninstallAll is run by the uninstaller (as an administrator): the service stops the
+// node, unpairs it and removes its firewall rules, then the service is deleted. With
+// purge the servers' accounts, all game server data and %ProgramData%\VAManager2 go
+// too (including the distro of a node that was moved from WSL).
 func UninstallAll(ctx context.Context, purge bool, logf func(string, ...any)) error {
 	p, err := DefaultPaths()
 	if err != nil {
 		return err
 	}
 	var errs []error
-	if err := askServiceToUninstall(ctx, p, purge, logf); err != nil {
+	if err := askServiceToUninstall(ctx, p, logf); err != nil {
 		logf("warning: %v", err)
 		errs = append(errs, err)
 	}
@@ -31,9 +35,18 @@ func UninstallAll(ctx context.Context, purge bool, logf func(string, ...any)) er
 		errs = append(errs, err)
 	}
 	if purge {
-		logf("removing the %s account and all node data", ServiceAccount)
+		logf("removing the game servers' accounts and all node data")
+		if entries, err := os.ReadDir(p.Volumes()); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					if err := winacct.Delete(native.AccountName(e.Name())); err != nil {
+						logf("warning: %v", err)
+					}
+				}
+			}
+		}
 		if err := DeleteServiceAccount(); err != nil {
-			errs = append(errs, err)
+			logf("warning: %v", err)
 		}
 		if err := os.RemoveAll(p.Data); err != nil {
 			errs = append(errs, err)
@@ -42,7 +55,7 @@ func UninstallAll(ctx context.Context, purge bool, logf func(string, ...any)) er
 	return errors.Join(errs...)
 }
 
-func askServiceToUninstall(ctx context.Context, p Paths, purge bool, logf func(string, ...any)) error {
+func askServiceToUninstall(ctx context.Context, p Paths, logf func(string, ...any)) error {
 	token, err := ReadControlToken(p)
 	if err != nil {
 		return fmt.Errorf("cannot read the control token: %w", err)
@@ -64,14 +77,10 @@ func askServiceToUninstall(ctx context.Context, p Paths, purge bool, logf func(s
 		}
 		time.Sleep(2 * time.Second)
 	}
-	logf("unpairing the node and removing its firewall and port rules")
-	u := "http://" + StatusAddr + "/api/control/uninstall"
-	if purge {
-		u += "?purge=1"
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
+	logf("stopping the game servers, unpairing the node and removing its firewall rules")
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+StatusAddr+"/api/control/uninstall", nil)
 	req.Header.Set("X-Control-Token", token)
-	resp, err := (&http.Client{Timeout: 4 * time.Minute}).Do(req)
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
 	if err != nil {
 		return err
 	}

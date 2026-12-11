@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -324,7 +325,11 @@ func newResetCommand() *cobra.Command {
 				os.Exit(1)
 			}
 			fmt.Println("Pairing removed. Restart the node service to pair again:")
-			fmt.Println("  sudo systemctl restart vamanager2-node")
+			if runtime.GOOS == "windows" {
+				fmt.Println("  Restart-Service VAManager2Node   (PowerShell, as an administrator)")
+			} else {
+				fmt.Println("  sudo systemctl restart vamanager2-node")
+			}
 		},
 	}
 	cmd.Flags().BoolVar(&keepPanel, "keep-panel", false, "keep the stored Panel address (self-hosted)")

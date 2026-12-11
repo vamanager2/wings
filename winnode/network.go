@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,28 +18,6 @@ type Port struct {
 }
 
 func (p Port) String() string { return fmt.Sprintf("%d/%s", p.Number, p.Proto) }
-
-var dockerPortRe = regexp.MustCompile(`(?:\d+\.\d+\.\d+\.\d+|\[[0-9a-fA-F:]*\]|::):(\d+)(?:-(\d+))?->\d+(?:-\d+)?/(tcp|udp)`)
-
-// ParseDockerPorts reads `docker ps --format {{.Ports}}` output, e.g.
-// "0.0.0.0:25565->25565/tcp, [::]:25565->25565/tcp, 0.0.0.0:19132->19132/udp".
-func ParseDockerPorts(out string) []Port {
-	seen := map[Port]bool{}
-	for _, m := range dockerPortRe.FindAllStringSubmatch(out, -1) {
-		from, _ := strconv.Atoi(m[1])
-		to := from
-		if m[2] != "" {
-			to, _ = strconv.Atoi(m[2])
-		}
-		if from < 1 || to > 65535 || to < from || to-from > 1000 {
-			continue
-		}
-		for n := from; n <= to; n++ {
-			seen[Port{n, m[3]}] = true
-		}
-	}
-	return sortPorts(seen)
-}
 
 func sortPorts(set map[Port]bool) []Port {
 	ports := make([]Port, 0, len(set))
@@ -58,16 +35,13 @@ func sortPorts(set map[Port]bool) []Port {
 
 // Networking modes for direct connections.
 const (
-	// NetMirrored (Windows 11 22H2+): the distro shares the Windows network interfaces;
-	// only firewall rules are needed.
+	// NetMirrored: the game servers listen on the Windows network interfaces (the native
+	// node, and WSL with mirrored networking); only firewall rules are needed.
 	NetMirrored = "mirrored"
-	// NetNAT (Windows 10): TCP ports are forwarded with netsh portproxy. portproxy has no
-	// UDP support, so UDP games need a relay or Windows 11.
+	// NetNAT was the WSL-based node on Windows 10: TCP ports forwarded to the distro with
+	// netsh portproxy. It is kept so the rules such a node made are removed.
 	NetNAT = "nat"
 )
-
-// MirroredSupported reports whether this Windows build supports mirrored networking.
-func MirroredSupported(build int) bool { return build >= 22621 }
 
 // networkState is what the service has applied, so it only ever removes its own rules.
 type networkState struct {
@@ -189,15 +163,4 @@ func (n *NetSync) addProxy(ctx context.Context, p Port, target string) error {
 func (n *NetSync) deleteProxy(ctx context.Context, p Port) error {
 	return n.netsh(ctx, "interface", "portproxy", "delete", "v4tov4", "listenaddress=0.0.0.0",
 		"listenport="+strconv.Itoa(p.Number))
-}
-
-// WSLConfigMirrored is the .wslconfig of the service account on Windows 11 22H2+.
-const WSLConfigMirrored = "# Written by VAManager 2.0 Node.\n[wsl2]\nnetworkingMode=mirrored\n"
-
-// EnsureWSLConfig writes content to path and reports whether it changed.
-func EnsureWSLConfig(path, content string) (bool, error) {
-	if b, err := os.ReadFile(path); err == nil && string(b) == content {
-		return false, nil
-	}
-	return true, writeFileAtomic(path, []byte(content), 0o644)
 }

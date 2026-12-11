@@ -20,8 +20,8 @@ import (
 //
 //	/                 status page (pairing code in large pixel type, links)
 //	/api/status       State as JSON (the tray app)
-//	/logs             service log and the node's journal
-//	/setup...         the node's Setup Mode page in the distro (self-hosted, no Panel yet)
+//	/logs             the service's and the node's logs
+//	/setup...         the node's Setup Mode page (self-hosted, no Panel yet)
 //	/api/control/...  uninstall, for the uninstaller (needs the control token)
 type Handler struct {
 	Svc *Service
@@ -82,36 +82,41 @@ func (h *Handler) uninstall(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
-	if err := h.Svc.Uninstall(ctx, r.URL.Query().Get("purge") == "1"); err != nil {
+	if err := h.Svc.Uninstall(ctx); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handler) logs(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) logs(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.WriteString(w, "== VAManager 2.0 Node service ("+h.Svc.Paths.ServiceLog()+")\n\n")
-	_, _ = io.WriteString(w, tailFile(h.Svc.Paths.ServiceLog(), 200))
-	_, _ = io.WriteString(w, "\n== Node (journalctl -u vamanager2-node, in the VAManager2 WSL distro)\n\n")
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	out, err := h.Svc.WSL.NodeLogs(ctx, 300)
-	if err != nil {
-		_, _ = io.WriteString(w, "(not available: "+err.Error()+")\n")
-		return
+	p := h.Svc.Paths
+	for _, l := range []struct {
+		title, path string
+		lines       int
+	}{
+		{"VAManager 2.0 Node service", p.ServiceLog(), 200},
+		{"Node", p.NodeLog(), 400},
+		{"Node output (since it last started)", p.NodeConsole(), 60},
+	} {
+		_, _ = io.WriteString(w, "== "+l.title+" ("+l.path+")\n\n")
+		_, _ = io.WriteString(w, tailFile(l.path, l.lines))
+		_, _ = io.WriteString(w, "\n")
 	}
-	_, _ = w.Write(out)
 }
 
-// tailFile returns the last n lines of a file.
+// tailFile returns the last n lines of a file (read from its last 512 KiB).
 func tailFile(path string, n int) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return "(no log yet)\n"
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Size() > 512<<10 {
+		_, _ = f.Seek(-512<<10, io.SeekEnd)
+	}
 	var lines []string
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -130,18 +135,7 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	host := "127.0.0.1"
-	if st.Network != NetMirrored {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		addr, err := h.Svc.WSL.Address(ctx)
-		cancel()
-		if err != nil {
-			http.Error(w, "The node is not reachable yet: "+err.Error(), http.StatusBadGateway)
-			return
-		}
-		host = addr
-	}
-	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, SetupPort)}
+	target := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", SetupPort)}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -173,7 +167,7 @@ func (h *Handler) page(w http.ResponseWriter) {
 	switch {
 	case st.Phase == PhaseError:
 		d.Status, d.StatusTone = "Problem", "bad"
-	case st.Phase == PhaseImporting || st.Phase == PhaseBooting || st.Phase == PhaseStarting:
+	case st.Phase == PhaseMigrating || st.Phase == PhaseStarting:
 		d.Status = "Setting up"
 	case st.Phase == PhaseStopping:
 		d.Status, d.StatusTone = "Stopping", "bad"
@@ -249,8 +243,6 @@ a{color:#8cc85f}
 <dt>Edition</dt><dd>{{.State.Edition}}</dd>
 {{with .State.Node}}{{with .PanelURL}}<dt>Panel</dt><dd>{{.}}</dd>{{end}}{{end}}
 {{with .Relay}}<dt>Relay</dt><dd>{{.}}</dd>{{end}}
-<dt>Networking</dt><dd>{{.State.Network}}</dd>
-{{if .State.Ports}}<dt>Open ports</dt><dd>{{range $i, $p := .State.Ports}}{{if $i}}, {{end}}{{$p}}{{end}}</dd>{{end}}
 </dl>
 {{range .State.Warnings}}<p class="warnings">{{.}}</p>{{end}}
 <p><a class="btn alt" href="/logs" target="_blank">View logs</a></p>

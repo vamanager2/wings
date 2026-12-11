@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
-	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,52 +14,58 @@ import (
 // Service phases (State.Phase).
 const (
 	PhaseStarting  = "starting"
-	PhaseImporting = "importing" // first start: creating the WSL distro
-	PhaseBooting   = "booting"
+	PhaseMigrating = "migrating" // moving a WSL-based node over (done by the installer)
 	PhaseRunning   = "running"
 	PhaseError     = "error"
 	PhaseStopping  = "stopping"
 )
 
-// State is what status.json, the status page and the tray app show.
+// State is what service-status.json, the status page and the tray app show.
 type State struct {
-	Phase      string      `json:"phase"`
-	Message    string      `json:"message,omitempty"`
-	Edition    string      `json:"edition"`
-	Node       *NodeStatus `json:"node,omitempty"`
-	Network    string      `json:"network,omitempty"` // mirrored | nat
-	WSLAddress string      `json:"wsl_address,omitempty"`
-	Ports      []Port      `json:"ports,omitempty"`
-	Warnings   []string    `json:"warnings,omitempty"`
-	UpdatedAt  time.Time   `json:"updated_at"`
+	Phase     string      `json:"phase"`
+	Message   string      `json:"message,omitempty"`
+	Edition   string      `json:"edition"`
+	Node      *NodeStatus `json:"node,omitempty"`
+	Warnings  []string    `json:"warnings,omitempty"`
+	UpdatedAt time.Time   `json:"updated_at"`
 }
 
 // Online reports whether the node is connected to its Panel.
 func (s State) Online() bool { return s.Node != nil && s.Node.Phase == "connected" }
 
-// Service keeps the node running in WSL: on start it creates the distro if needed,
-// syncs the node files, keeps the distro alive and then watches the node.
+// Service keeps the native node running: it starts vamanager2-node.exe, starts it
+// again when it exits, and polls its status for the status page and tray app.
 type Service struct {
 	Paths  Paths
 	Config Config
-	WSL    *WSL
-	Net    *NetSync
-	// Build is the Windows build number (mirrored networking needs 22621+).
-	Build int
-	// WSLConfig is the service account's %UserProfile%\.wslconfig.
-	WSLConfig string
+	Node   *Node
+	// Net removes the node's firewall rules when the node is uninstalled (the node
+	// itself keeps them in line with its game ports while it runs).
+	Net *NetSync
+	// Agents are the relay agents to keep installed in AgentsDir.
+	Agents    []Agent
+	AgentsDir string
 	Logf      func(string, ...any)
 
 	PollInterval time.Duration
-	NetInterval  time.Duration
-	RetryDelay   time.Duration
-	// KeepAliveDelay is the pause before the distro is started again after it stopped.
-	KeepAliveDelay time.Duration
+	// RestartDelay is the pause before the node is started again after it exited; it
+	// doubles, up to MaxRestartDelay, while the node keeps exiting soon after starting.
+	RestartDelay    time.Duration
+	MaxRestartDelay time.Duration
+	// StopTimeout is how long the node may take to stop its servers and exit.
+	StopTimeout time.Duration
 
 	mu      sync.Mutex
 	state   State
 	paused  bool // uninstalling
-	lastNet time.Time
+	running *running
+	exitMsg string // why the node is not running, for the status page
+}
+
+// running is the current node process.
+type running struct {
+	p      Process
+	exited chan struct{}
 }
 
 func (s *Service) defaults() {
@@ -68,22 +75,15 @@ func (s *Service) defaults() {
 	if s.PollInterval == 0 {
 		s.PollInterval = 5 * time.Second
 	}
-	if s.NetInterval == 0 {
-		s.NetInterval = 30 * time.Second
+	if s.RestartDelay == 0 {
+		s.RestartDelay = 5 * time.Second
 	}
-	if s.KeepAliveDelay == 0 {
-		s.KeepAliveDelay = 5 * time.Second
+	if s.MaxRestartDelay == 0 {
+		s.MaxRestartDelay = 2 * time.Minute
 	}
-	if s.RetryDelay == 0 {
-		s.RetryDelay = 30 * time.Second
+	if s.StopTimeout == 0 {
+		s.StopTimeout = 100 * time.Second
 	}
-}
-
-func (s *Service) networkMode() string {
-	if MirroredSupported(s.Build) {
-		return NetMirrored
-	}
-	return NetNAT
 }
 
 // State returns a copy of the current state.
@@ -97,15 +97,14 @@ func (s *Service) update(f func(*State)) {
 	s.mu.Lock()
 	f(&s.state)
 	s.state.Edition = s.Config.Edition
-	s.state.Network = s.networkMode()
 	s.state.UpdatedAt = time.Now().UTC()
 	st := s.state
 	s.mu.Unlock()
 	s.writeFiles(st)
 }
 
-// writeFiles publishes status.json and pairing.txt (just the pairing code, for scripts
-// and the installer).
+// writeFiles publishes service-status.json and pairing.txt (just the pairing code, for
+// scripts and the installer).
 func (s *Service) writeFiles(st State) {
 	if b, err := json.MarshalIndent(st, "", "  "); err == nil {
 		_ = writeFileAtomic(s.Paths.Status(), append(b, '\n'), 0o644)
@@ -127,43 +126,41 @@ func (s *Service) isPaused() bool {
 	return s.paused
 }
 
-// Run starts the node and watches it until ctx ends. Failures are shown in the state and
-// retried; Run only returns when ctx ends.
+func (s *Service) current() *running {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
+// Run starts the node and keeps it running until ctx ends, then stops it. Failures are
+// shown in the state and retried; Run only returns when ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	s.defaults()
 	s.update(func(st *State) { st.Phase, st.Message = PhaseStarting, "" })
 	for {
-		err := s.prepare(ctx)
+		err := s.prepare()
 		if ctx.Err() != nil {
 			return
 		}
 		if err == nil {
 			break
 		}
-		s.Logf("starting the node failed: %v (retrying in %s)", err, s.RetryDelay)
+		s.Logf("preparing the node failed: %v (retrying in %s)", err, s.MaxRestartDelay)
 		s.update(func(st *State) { st.Phase, st.Message = PhaseError, err.Error() })
-		sleepCtx(ctx, s.RetryDelay)
+		sleepCtx(ctx, s.MaxRestartDelay)
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for ctx.Err() == nil {
-			if !s.isPaused() {
-				err := s.WSL.HoldOpen(ctx)
-				if ctx.Err() != nil {
-					return
-				}
-				if !s.isPaused() {
-					s.Logf("the WSL distro stopped (%v); starting it again", err)
-				}
-			}
-			sleepCtx(ctx, s.KeepAliveDelay)
-		}
+		s.supervise(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		s.keepAgents(ctx)
 	}()
 	s.update(func(st *State) { st.Phase, st.Message = PhaseRunning, "" })
-	s.Logf("the node is running")
 
 	t := time.NewTicker(s.PollInterval)
 	defer t.Stop()
@@ -173,150 +170,216 @@ func (s *Service) Run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
-			wg.Wait()
+			s.update(func(st *State) { st.Phase, st.Message = PhaseStopping, "" })
+			wg.Wait() // the supervisor stops the node
 			return
 		case <-t.C:
 		}
 	}
 }
 
-func (s *Service) prepare(ctx context.Context) error {
+func (s *Service) prepare() error {
 	for _, d := range []string{s.Paths.Data, s.Paths.Logs()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}
 	}
-	exists, err := s.WSL.Exists(ctx)
-	if err != nil {
-		return err
+	if !fileExists(s.Node.Exe) {
+		return fmt.Errorf("%s is missing; run the installer again", s.Node.Exe)
 	}
-	if MirroredSupported(s.Build) && s.WSLConfig != "" {
-		changed, err := EnsureWSLConfig(s.WSLConfig, WSLConfigMirrored)
-		if err != nil {
-			return err
-		}
-		if changed && exists {
-			s.Logf("networking mode changed; restarting WSL")
-			_ = s.WSL.Shutdown(ctx)
-		}
-	}
-	if !exists {
-		s.update(func(st *State) {
-			st.Phase, st.Message = PhaseImporting, "Setting up the node (first start, takes a few minutes)"
-		})
-		s.Logf("creating the %s WSL distro", s.WSL.Distro)
-		if err := s.WSL.Import(ctx, s.Paths.Distro(), filepath.Join(s.Config.InstallDir, RootfsFile)); err != nil {
-			return err
-		}
-	}
-	s.update(func(st *State) { st.Phase, st.Message = PhaseBooting, "Starting the node" })
-	if state, err := s.WSL.WaitForSystemd(ctx); err != nil {
-		return err
-	} else if state != "running" {
-		s.Logf("systemd in the distro is %q", state)
-	}
-	updated, err := s.WSL.SyncNode(ctx, filepath.Join(s.Config.InstallDir, LinuxDir))
-	if err != nil {
-		return err
-	}
-	if updated {
-		s.Logf("installed the node files from %s", s.Config.InstallDir)
-	}
-	if s.Config.Edition == "selfhosted" && s.Config.PanelURL != "" {
-		if err := s.WSL.SetPanelURL(ctx, s.Config.PanelURL); err != nil {
+	// A self-hosted node that is not paired yet pairs with the Panel the installer
+	// was given; a paired node keeps its Panel.
+	if s.Config.Edition == "selfhosted" && s.Config.PanelURL != "" && !fileExists(s.Paths.NodeConfig()) {
+		if err := writeFileAtomic(s.Paths.PanelURL(), []byte(strings.TrimRight(s.Config.PanelURL, "/")+"\n"), 0o644); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// keepAgents installs missing relay agents (the installer normally has), trying again
+// every hour while it fails: the node runs without them, in Direct mode.
+func (s *Service) keepAgents(ctx context.Context) {
+	if len(s.Agents) == 0 {
+		return
+	}
+	for ctx.Err() == nil {
+		err := FetchAgents(ctx, nil, s.AgentsDir, s.Agents, s.Logf)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		s.Logf("installing the relay agents failed (trying again in an hour): %v", err)
+		sleepCtx(ctx, time.Hour)
+	}
+}
+
+// supervise starts the node and starts it again whenever it exits, until ctx ends;
+// then it stops the node.
+func (s *Service) supervise(ctx context.Context) {
+	delay := s.RestartDelay
+	for ctx.Err() == nil {
+		if s.isPaused() {
+			sleepCtx(ctx, time.Second)
+			continue
+		}
+		started := time.Now()
+		r, err := s.start()
+		if err != nil {
+			s.Logf("starting the node failed: %v", err)
+			s.setExit("The node could not be started: " + err.Error())
+		} else {
+			s.Logf("the node is running (process %s)", pidOf(r.p))
+			select {
+			case <-r.exited:
+			case <-ctx.Done():
+				s.stopNode()
+				return
+			}
+			if s.isPaused() {
+				continue
+			}
+		}
+		if time.Since(started) > 10*time.Minute {
+			delay = s.RestartDelay
+		}
+		s.Logf("starting the node again in %s", delay)
+		sleepCtx(ctx, delay)
+		delay = min(delay*2, s.MaxRestartDelay)
+	}
+}
+
+func (s *Service) start() (*running, error) {
+	out, err := newCappedWriter(s.Paths.NodeConsole(), 4<<20)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.Node.Launch(s.Node.Spec(out))
+	if err != nil {
+		_ = out.Close()
+		return nil, err
+	}
+	r := &running{p: p, exited: make(chan struct{})}
+	s.mu.Lock()
+	s.running, s.exitMsg = r, ""
+	s.mu.Unlock()
+	go func() {
+		err := p.Wait()
+		_ = out.Close()
+		msg := "The node stopped"
+		if err != nil {
+			msg += " (" + err.Error() + ")"
+		}
+		s.mu.Lock()
+		paused := s.paused
+		if s.running == r {
+			s.running = nil
+		}
+		s.mu.Unlock()
+		if !paused {
+			s.Logf("%s", strings.ToLower(msg[:1])+msg[1:])
+			s.setExit(msg + "; it is started again shortly. See the logs for why.")
+		}
+		close(r.exited)
+	}()
+	return r, nil
+}
+
+func (s *Service) setExit(msg string) {
+	s.mu.Lock()
+	s.exitMsg = msg
+	s.mu.Unlock()
+}
+
+// stopNode asks the node to stop and waits for it; if it takes longer than
+// StopTimeout it is killed.
+func (s *Service) stopNode() {
+	r := s.current()
+	if r == nil {
+		return
+	}
+	s.Logf("stopping the node")
+	r.p.Stop()
+	t := time.NewTimer(s.StopTimeout)
+	defer t.Stop()
+	select {
+	case <-r.exited:
+		s.Logf("the node stopped")
+		return
+	case <-t.C:
+	}
+	s.Logf("the node did not stop within %s; ending it", s.StopTimeout)
+	r.p.Kill()
+	select {
+	case <-r.exited:
+	case <-time.After(15 * time.Second):
+		s.Logf("the node did not end")
+	}
+}
+
 func (s *Service) poll(ctx context.Context) {
-	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	s.mu.Lock()
+	up, exitMsg := s.running != nil, s.exitMsg
+	s.mu.Unlock()
+	if !up {
+		// The node's status files would still show its last state.
+		s.update(func(st *State) {
+			st.Node = nil
+			st.Message = exitMsg
+			if st.Message == "" {
+				st.Message = "Starting the node"
+			}
+		})
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	node, err := s.WSL.NodeStatus(pctx)
+	node, err := s.Node.Status(pctx)
 	if ctx.Err() != nil {
 		return
 	}
 	s.update(func(st *State) {
-		st.Node = node
 		st.Message = ""
 		if err != nil {
-			st.Message = "The node is not responding: " + err.Error()
+			st.Message = "The node's status could not be read: " + err.Error()
+			return // keep the last status
 		}
+		st.Node = node
 	})
-	if node != nil && time.Since(s.lastNet) >= s.NetInterval {
-		s.lastNet = time.Now()
-		s.syncNetwork(pctx, node)
-	}
 }
 
-func (s *Service) syncNetwork(ctx context.Context, node *NodeStatus) {
-	if node.Relay == nil {
-		return // the node is not running (yet); keep the rules as they are
-	}
-	mode := s.networkMode()
-	var ports []Port
-	var addr string
-	var warnings []string
-	if node.Relay.Provider == "direct" {
-		var err error
-		if ports, err = s.WSL.PublishedPorts(ctx); err != nil {
-			s.Logf("listing game ports: %v", err)
-			return
-		}
-		if mode == NetNAT {
-			if addr, err = s.WSL.Address(ctx); err != nil {
-				s.Logf("finding the distro address: %v", err)
-				return
-			}
-			for _, p := range ports {
-				if p.Proto == "udp" {
-					warnings = append(warnings, "UDP ports cannot be forwarded on Windows 10; use a relay or Windows 11 22H2+ for UDP games.")
-					break
-				}
-			}
-		}
-	}
-	if err := s.Net.Apply(ctx, ports, mode, addr); err != nil {
-		s.Logf("updating firewall/port rules: %v", err)
-	}
-	s.update(func(st *State) { st.Ports, st.WSLAddress, st.Warnings = ports, addr, warnings })
-}
-
-// Stop stops the node and the distro (the service is stopping).
-func (s *Service) Stop(ctx context.Context) {
-	s.defaults()
+// Stop marks the service as stopping (Run stops the node when its context ends).
+func (s *Service) Stop() {
 	s.update(func(st *State) { st.Phase, st.Message, st.Node = PhaseStopping, "", nil })
-	if err := s.WSL.StopNode(ctx); err != nil {
-		s.Logf("stopping the node: %v", err)
-	}
-	if err := s.WSL.Terminate(ctx); err != nil {
-		s.Logf("stopping the WSL distro: %v", err)
-	}
 }
 
-// Uninstall unpairs the node and removes the rules the service made; with purge it also
-// deletes the distro (all game server data). The service is stopped afterwards.
-func (s *Service) Uninstall(ctx context.Context, purge bool) error {
+// Uninstall stops the node, unpairs it (the Panel removes it) and removes the firewall
+// rules it made. Deleting data (purge) is left to the uninstaller, which runs after
+// the service is gone.
+func (s *Service) Uninstall(ctx context.Context) error {
 	s.defaults()
 	s.mu.Lock()
 	s.paused = true
 	s.mu.Unlock()
+	s.update(func(st *State) { st.Phase, st.Message, st.Node = PhaseStopping, "Uninstalling", nil })
+	s.stopNode()
 	var errs []error
 	if err := s.Net.RemoveAll(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	if err := s.WSL.ResetNode(ctx); err != nil {
-		s.Logf("unpairing: %v", err)
-		errs = append(errs, errors.New("could not remove the node from the Panel; remove it there by hand"))
-	}
-	_ = s.WSL.Terminate(ctx)
-	if purge {
-		if err := s.WSL.Unregister(ctx); err != nil {
-			errs = append(errs, err)
+	if fileExists(s.Paths.NodeConfig()) {
+		if err := s.Node.Reset(ctx); err != nil {
+			s.Logf("unpairing: %v", err)
+			errs = append(errs, errors.New("could not remove the node from the Panel; remove it there by hand"))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func pidOf(p Process) string {
+	if e, ok := p.(*execProcess); ok && e.cmd.Process != nil {
+		return fmt.Sprint(e.cmd.Process.Pid)
+	}
+	return "started"
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
