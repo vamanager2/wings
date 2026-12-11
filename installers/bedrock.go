@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -110,5 +111,21 @@ func installBedrock(ctx context.Context, c *Context) (Result, error) {
 			return Result{}, fmt.Errorf("unpacking %s: %w", clean, err)
 		}
 	}
+	if c.Windows && !vcRuntimePresent() {
+		c.log("The Bedrock server needs the Microsoft Visual C++ runtime, which this PC does not have yet. " +
+			"The node installs it in the background; if the server does not start, run the node's Setup again.")
+	}
 	return Result{}, nil
+}
+
+// vcRuntimePresent reports whether Windows has the Visual C++ runtime DLLs the
+// Windows Bedrock server loads (VCRUNTIME140.dll, VCRUNTIME140_1.dll, MSVCP140.dll).
+func vcRuntimePresent() bool {
+	sys := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	for _, dll := range []string{"vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"} {
+		if _, err := os.Stat(filepath.Join(sys, dll)); err != nil {
+			return false
+		}
+	}
+	return true
 }
