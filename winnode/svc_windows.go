@@ -37,8 +37,8 @@ func NewWindowsService(logf func(string, ...any)) (*Service, error) {
 		Net:       &NetSync{Cmd: ExecCommander{}, Netsh: NetshExe(), State: p.Network()},
 		Agents:    WindowsAgents,
 		AgentsDir: AgentsDir(cfg.InstallDir),
-		Prerequisites: func(ctx context.Context) error {
-			return EnsureVCRuntime(ctx, nil, p.Tmp(), logf)
+		Upkeep: func(ctx context.Context) error {
+			return errors.Join(EnsureVCRuntime(ctx, nil, p.Tmp(), logf), CleanupProfiles(p))
 		},
 		Logf: logf,
 	}, nil

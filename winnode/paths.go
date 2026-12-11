@@ -69,6 +69,10 @@ func (p Paths) Migrate() string { return filepath.Join(p.Data, "migrate") }
 // the rest of Data, only SYSTEM and Administrators may write to it.
 func (p Paths) Tmp() string { return filepath.Join(p.Data, "tmp") }
 
+// PendingProfile holds the SID of a user profile the service still has to delete
+// (the WSL-based node's account, see CleanupProfiles).
+func (p Paths) PendingProfile() string { return filepath.Join(p.Data, "pending-profile-delete") }
+
 // Config is written by `vamanager2-node-svc install` (the installer).
 type Config struct {
 	Edition    string `json:"edition"`             // cloud | selfhosted

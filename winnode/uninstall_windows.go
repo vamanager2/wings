@@ -45,7 +45,7 @@ func UninstallAll(ctx context.Context, purge bool, logf func(string, ...any)) er
 				}
 			}
 		}
-		if err := DeleteServiceAccount(); err != nil {
+		if err := DeleteServiceAccount(""); err != nil {
 			logf("warning: %v", err)
 		}
 		if err := os.RemoveAll(p.Data); err != nil {

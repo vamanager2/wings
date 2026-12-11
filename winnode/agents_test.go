@@ -52,12 +52,12 @@ func TestWindowsAgentsArePinned(t *testing.T) {
 	}
 }
 
-func TestKeepAgentsRunsPrerequisites(t *testing.T) {
+func TestKeepAgentsRunsUpkeep(t *testing.T) {
 	calls := 0
-	s := &Service{Logf: t.Logf, Prerequisites: func(context.Context) error { calls++; return nil }}
+	s := &Service{Logf: t.Logf, Upkeep: func(context.Context) error { calls++; return nil }}
 	s.keepAgents(context.Background())
 	if calls != 1 {
-		t.Fatalf("Prerequisites ran %d times, want 1", calls)
+		t.Fatalf("Upkeep ran %d times, want 1", calls)
 	}
 }
 
