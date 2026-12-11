@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+### Changed
+* Windows node runs natively: game servers are plain Windows processes, each under its own hidden account and job
+  object, with no WSL or Docker, so Windows Home works. The service supervises `vamanager2-node.exe` as LocalSystem.
+* A WSL-based Windows node is moved to the native layout by the installer, keeping its identity and servers.
+
+### Added
+* Native installers for eggs with `native_installer` (Paper, Purpur, Velocity, Fabric, Forge, NeoForge, Vanilla,
+  Bedrock), checked against the published checksums, and Java runtimes from Adoptium.
+* The node reports its operating system to the Panel when it connects.
+* Windows relay agents downloaded against pinned digests; Windows Firewall rules for direct connections.
+
 ## v2.0.0
 First release of the VAManager 2.0 node, based on Pterodactyl Wings 1.x.
 
