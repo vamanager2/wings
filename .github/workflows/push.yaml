@@ -74,3 +74,31 @@ jobs:
         with:
           name: wings_linux_${{ matrix.goarch }}_debug
           path: dist/wings_debug
+
+  windows:
+    name: Windows node
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    steps:
+      - name: Code checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.2"
+
+      - name: Build
+        env:
+          CGO_ENABLED: 0
+        run: |
+          go build -trimpath -o dist/vamanager2-node.exe .
+          go build -trimpath -o dist/vamanager2-node-svc.exe ./cmd/vamanager2-node-svc
+          go build -trimpath -ldflags="-H windowsgui" -o dist/vamanager2-tray.exe ./cmd/vamanager2-tray
+
+      # The native parts: the service, process isolation, installers and Java runtimes.
+      - name: go test
+        env:
+          CGO_ENABLED: 0
+        run: go test ./winnode/... ./environment/native/... ./installers/... ./runtimes/... ./config/...

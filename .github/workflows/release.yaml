@@ -25,18 +25,16 @@ jobs:
           CLOUD_BACKEND: ${{ vars.CLOUD_BACKEND || 'https://manager.shiftytech.dev' }}
         run: installer/build-release.sh "${{ github.ref_name }}"
 
-      # The Windows service, tray app and WSL rootfs, staged per edition for Inno Setup.
+      # The native Windows node, service and tray app, staged per edition for Inno Setup.
       - name: Build Windows parts
-        run: |
-          installer/windows/build-stage.sh dist
-          installer/windows/test-rootfs.sh dist
+        env:
+          CLOUD_BACKEND: ${{ vars.CLOUD_BACKEND || 'https://manager.shiftytech.dev' }}
+        run: installer/windows/build-stage.sh "${{ github.ref_name }}" dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-linux
-          path: |
-            dist/vamanager2-*
-            !dist/vamanager2-rootfs.tar.gz
+          path: dist/vamanager2-*
           if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
