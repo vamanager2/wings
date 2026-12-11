@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,9 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -95,7 +97,14 @@ func diagnosticsCmdRun(*cobra.Command, []string) {
 		panic(err)
 	}
 
-	dockerVersion, dockerInfo, dockerErr := getDockerInfo()
+	var (
+		dockerVersion types.Version
+		dockerInfo    dockersystem.Info
+		dockerErr     = errors.New("this is a native node, without Docker")
+	)
+	if !config.NativeProcesses() {
+		dockerVersion, dockerInfo, dockerErr = getDockerInfo()
+	}
 
 	output := &strings.Builder{}
 	fmt.Fprintln(output, "VAManager 2.0 Node - Diagnostics Report")
@@ -114,49 +123,55 @@ func diagnosticsCmdRun(*cobra.Command, []string) {
 	printHeader(output, "Node Configuration")
 	cfg := writeConfiguration(output)
 
-	printHeader(output, "Docker: Info")
-	if dockerErr == nil {
-		fmt.Fprintln(output, "Server Version:", dockerInfo.ServerVersion)
-		fmt.Fprintln(output, "Storage Driver:", dockerInfo.Driver)
-		if dockerInfo.DriverStatus != nil {
-			for _, pair := range dockerInfo.DriverStatus {
-				fmt.Fprintf(output, "  %s: %s\n", pair[0], pair[1])
-			}
-		}
-		if dockerInfo.SystemStatus != nil {
-			for _, pair := range dockerInfo.SystemStatus {
-				fmt.Fprintf(output, " %s: %s\n", pair[0], pair[1])
-			}
-		}
-		fmt.Fprintln(output, "LoggingDriver:", dockerInfo.LoggingDriver)
-		fmt.Fprintln(output, " CgroupDriver:", dockerInfo.CgroupDriver)
-		if len(dockerInfo.Warnings) > 0 {
-			for _, w := range dockerInfo.Warnings {
-				fmt.Fprintln(output, w)
-			}
-		}
+	if config.NativeProcesses() {
+		printHeader(output, "Servers")
+		fmt.Fprintln(output, "This is a native node: servers run as processes, without Docker.")
 	} else {
-		fmt.Fprintln(output, dockerErr.Error())
-	}
+		printHeader(output, "Docker: Info")
+		if dockerErr == nil {
+			fmt.Fprintln(output, "Server Version:", dockerInfo.ServerVersion)
+			fmt.Fprintln(output, "Storage Driver:", dockerInfo.Driver)
+			if dockerInfo.DriverStatus != nil {
+				for _, pair := range dockerInfo.DriverStatus {
+					fmt.Fprintf(output, "  %s: %s\n", pair[0], pair[1])
+				}
+			}
+			if dockerInfo.SystemStatus != nil {
+				for _, pair := range dockerInfo.SystemStatus {
+					fmt.Fprintf(output, " %s: %s\n", pair[0], pair[1])
+				}
+			}
+			fmt.Fprintln(output, "LoggingDriver:", dockerInfo.LoggingDriver)
+			fmt.Fprintln(output, " CgroupDriver:", dockerInfo.CgroupDriver)
+			if len(dockerInfo.Warnings) > 0 {
+				for _, w := range dockerInfo.Warnings {
+					fmt.Fprintln(output, w)
+				}
+			}
+		} else {
+			fmt.Fprintln(output, dockerErr.Error())
+		}
 
-	printHeader(output, "Docker: Running Containers")
-	c := exec.Command("docker", "ps")
-	if co, err := c.Output(); err == nil {
-		output.Write(co)
-	} else {
-		fmt.Fprint(output, "Couldn't list containers: ", err)
+		printHeader(output, "Docker: Running Containers")
+		c := exec.Command("docker", "ps")
+		if co, err := c.Output(); err == nil {
+			output.Write(co)
+		} else {
+			fmt.Fprint(output, "Couldn't list containers: ", err)
+		}
+
 	}
 
 	printHeader(output, "Latest Node Logs")
 	if diagnosticsArgs.IncludeLogs {
 		p := "/var/log/vamanager2/vamanager2-node.log"
 		if cfg != nil {
-			p = path.Join(cfg.System.LogDirectory, "vamanager2-node.log")
+			p = filepath.Join(cfg.System.LogDirectory, "vamanager2-node.log")
 		}
-		if c, err := exec.Command("tail", "-n", strconv.Itoa(diagnosticsArgs.LogLines), p).Output(); err != nil { //nolint:gosec // fixed binary, no shell; path comes from the operator's config
+		if lines, err := lastLines(p, diagnosticsArgs.LogLines); err != nil {
 			fmt.Fprintln(output, "No logs found or an error occurred.")
 		} else {
-			fmt.Fprintf(output, "%s\n", string(c))
+			fmt.Fprintf(output, "%s\n", strings.Join(lines, "\n"))
 		}
 	} else {
 		fmt.Fprintln(output, "Logs redacted.")
@@ -285,4 +300,26 @@ func redact(s string) string {
 func printHeader(w io.Writer, title string) {
 	fmt.Fprintln(w, "\n|\n|", title)
 	fmt.Fprintln(w, "| ------------------------------")
+}
+
+// lastLines returns the last n lines of a file.
+func lastLines(p string, n int) ([]string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if n <= 0 {
+		return nil, nil
+	}
+	ring := make([]string, 0, n)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	for sc.Scan() {
+		if len(ring) == n {
+			ring = append(ring[:0], ring[1:]...)
+		}
+		ring = append(ring, sc.Text())
+	}
+	return ring, sc.Err()
 }
