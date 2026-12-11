@@ -240,9 +240,10 @@ func installNeoForge(ctx context.Context, c *Context) (Result, error) {
 				stable = v
 			}
 		}
-		// Prefer a stable build, unless the newest Minecraft only has betas.
+		// The newest stable build; a beta only when there is no stable one yet.
+		// (The egg's Docker install script chooses the same way.)
 		nv = stable
-		if nv == "" || (mc == "latest" && beta != "" && compareVersions(minecraftForNeoForge(beta), minecraftForNeoForge(stable)) > 0) {
+		if nv == "" {
 			nv = beta
 		}
 		if nv == "" {
