@@ -73,15 +73,25 @@ func (fs *UnixFS) walkDirAt(parentfd int, name, relative string, d DirEntry, fn 
 	return nil
 }
 
-// ReadDirMap reads the directory at path and maps each entry with fn.
-func ReadDirMap[T any](fs *UnixFS, path string, fn func(DirEntry) (T, error)) ([]T, error) {
-	entries, err := fs.ReadDir(path)
+// openableEntry is a DirEntry that can open its file, as the entries of the Unix
+// ReadDirMap can: the file manager reads the start of each file to tell its type.
+type openableEntry struct {
+	DirEntry
+	fs   *UnixFS
+	path string
+}
+
+func (e openableEntry) Open() (File, error) { return e.fs.Open(e.path) }
+
+// ReadDirMap reads the directory at dir and maps each entry with fn.
+func ReadDirMap[T any](fs *UnixFS, dir string, fn func(DirEntry) (T, error)) ([]T, error) {
+	entries, err := fs.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]T, len(entries))
 	for i, e := range entries {
-		v, err := fn(e)
+		v, err := fn(openableEntry{DirEntry: e, fs: fs, path: path.Join(dir, e.Name())})
 		if err != nil {
 			return nil, err
 		}
