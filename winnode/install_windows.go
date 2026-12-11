@@ -115,7 +115,7 @@ func Install(ctx context.Context, p Paths, o InstallOptions) error {
 	// file stays in %ProgramData%\VAManager2\distro as a backup).
 	if _, _, _, err := windows.LookupSID("", ServiceAccount); err == nil && !p.NeedsWSLMigration() {
 		o.Logf("removing the %s account the WSL-based node used", ServiceAccount)
-		if err := DeleteServiceAccount(); err != nil {
+		if err := DeleteServiceAccount(p.PendingProfile()); err != nil {
 			o.Logf("warning: %v", err)
 		}
 	}
