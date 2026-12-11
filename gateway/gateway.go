@@ -152,12 +152,21 @@ func (g *Gateway) publicProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Never hand Panel credentials to a node: browsers authenticate to nodes with the
-	// JWT in the query string or websocket auth message only.
+	// JWT in the query string or websocket auth message only. The one exception is a
+	// transfer, where the source node authenticates to the target with the transfer JWT
+	// the Panel signed, in the Authorization header; anything else there is dropped.
+	auth := r.Header.Get("Authorization")
 	r.Header.Del("Cookie")
 	r.Header.Del("Authorization")
 	r.Header.Del("X-XSRF-TOKEN")
+	if path == "/api/transfers" && bearerJWT.MatchString(auth) {
+		r.Header.Set("Authorization", auth)
+	}
 	g.forward(w, r, node, path)
 }
+
+// bearerJWT matches "Bearer header.payload.signature". Panel API keys have no dots.
+var bearerJWT = regexp.MustCompile(`^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
 
 func (g *Gateway) internalProxy(w http.ResponseWriter, r *http.Request) {
 	node, path, ok := splitNodePath(r.URL.Path, InternalProxyPrefix)
