@@ -384,23 +384,20 @@ end;
 
 { --- uninstall -------------------------------------------------------------------------- }
 
-function InitializeUninstall: Boolean;
-begin
-  Result := True;
-  PurgeData := False;
-  if not UninstallSilent then
-    PurgeData := MsgBox('Keep the game server data?' + #13#10#13#10 +
-      'Yes: keep the servers and their worlds, so reinstalling the node brings them back.' + #13#10 +
-      'No: delete all game servers and their data from this computer.',
-      mbConfirmation, MB_YESNO or MB_DEFBUTTON1) = IDNO;
-end;
-
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Params: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
+    { Asked here, after the uninstaller's "Are you sure you want to remove...?", so nobody is asked
+      about deleting data before they have confirmed the uninstall. Silent uninstalls keep it. }
+    PurgeData := False;
+    if not UninstallSilent then
+      PurgeData := MsgBox('Keep the game server data?' + #13#10#13#10 +
+        'Yes: keep the servers and their worlds, so reinstalling the node brings them back.' + #13#10 +
+        'No: delete all game servers and their data from this computer.',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON1) = IDNO;
     RunHidden(Sys('taskkill.exe'), '/IM {#TrayExe} /F');
     Params := 'uninstall';
     if PurgeData then
