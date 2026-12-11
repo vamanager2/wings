@@ -1,16 +1,26 @@
 # Changelog
 
-## Unreleased
+## v2.1.0
 ### Changed
 * Windows node runs natively: game servers are plain Windows processes, each under its own hidden account and job
   object, with no WSL or Docker, so Windows Home works. The service supervises `vamanager2-node.exe` as LocalSystem.
 * A WSL-based Windows node is moved to the native layout by the installer, keeping its identity and servers.
+* Server transfers are sent in chunks of at most 48 MiB, so servers of any size get through the Panel's proxy and
+  Cloudflare to tunnel nodes. A chunk that fails is sent again; a node that predates this gets the archive in one
+  request, as before.
+* New Bedrock servers start with the allow-list off, so players can join before anyone is added to it.
 
 ### Added
 * Native installers for eggs with `native_installer` (Paper, Purpur, Velocity, Fabric, Forge, NeoForge, Vanilla,
   Bedrock), checked against the published checksums, and Java runtimes from Adoptium.
 * The node reports its operating system to the Panel when it connects.
-* Windows relay agents downloaded against pinned digests; Windows Firewall rules for direct connections.
+* Windows relay agents downloaded against pinned digests; Windows Firewall rules that open each server's ports,
+  whatever the relay.
+* The Windows installer adds the Visual C++ runtime Bedrock servers need.
+
+### Fixed
+* Server transfers to tunnel nodes failed with 401: the gateway now passes the transfer token on.
+* A transfer whose checksum does not match says which checksums differ and how much was received.
 
 ## v2.0.0
 First release of the VAManager 2.0 node, based on Pterodactyl Wings 1.x.
