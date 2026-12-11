@@ -410,6 +410,23 @@ func TestBedrockKeepsSettings(t *testing.T) {
 	}
 }
 
+// A new Bedrock server lets anyone join; an update leaves server.properties alone (above).
+func TestBedrockNewServerHasNoAllowlist(t *testing.T) {
+	u := newUpstream(t)
+	u.routes["/bedrock/files/bin-win/bedrock-server-1.26.70.3.zip"] = bedrockZip(t, map[string]string{
+		"bedrock_server.exe": "MZ bds", "server.properties": "allow-list=true\r\n# If true then all connected players must be listed\r\nserver-port=19132\r\n",
+	})
+	c, dir, _ := newContext(t, u, map[string]string{"BEDROCK_VERSION": "1.26.70.3"})
+	c.Windows = true
+	if _, err := installBedrock(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := dir.Read("server.properties", 1000)
+	if want := "allow-list=false\r\n# If true then all connected players must be listed\r\nserver-port=19132\r\n"; string(b) != want {
+		t.Fatalf("server.properties = %q, want %q", b, want)
+	}
+}
+
 func TestBedrockRefusesUnsafePaths(t *testing.T) {
 	u := newUpstream(t)
 	u.routes["/bedrock/files/bin-win/bedrock-server-1.2.3.zip"] = bedrockZip(t, map[string]string{"../evil.exe": "x"})

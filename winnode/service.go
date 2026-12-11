@@ -45,7 +45,11 @@ type Service struct {
 	// Agents are the relay agents to keep installed in AgentsDir.
 	Agents    []Agent
 	AgentsDir string
-	Logf      func(string, ...any)
+	// Upkeep installs what game servers need from Windows (the Visual C++ runtime)
+	// if missing, and finishes cleanups the installer could not. Like the agents, it
+	// is retried hourly while it fails.
+	Upkeep func(ctx context.Context) error
+	Logf   func(string, ...any)
 
 	PollInterval time.Duration
 	// RestartDelay is the pause before the node is started again after it exited; it
@@ -107,7 +111,7 @@ func (s *Service) update(f func(*State)) {
 // scripts and the installer).
 func (s *Service) writeFiles(st State) {
 	if b, err := json.MarshalIndent(st, "", "  "); err == nil {
-		_ = writeFileAtomic(s.Paths.Status(), append(b, '\n'), 0o644)
+		_ = writeStatusFile(s.Paths.Status(), append(b, '\n'), 0o644)
 	}
 	code := ""
 	if st.Node != nil && st.Node.Phase == "pairing" {
@@ -116,7 +120,7 @@ func (s *Service) writeFiles(st State) {
 	if code == "" {
 		_ = os.Remove(s.Paths.Pairing())
 	} else {
-		_ = writeFileAtomic(s.Paths.Pairing(), []byte(code+"\r\n"), 0o644)
+		_ = writeStatusFile(s.Paths.Pairing(), []byte(code+"\r\n"), 0o644)
 	}
 }
 
@@ -197,18 +201,28 @@ func (s *Service) prepare() error {
 	return nil
 }
 
-// keepAgents installs missing relay agents (the installer normally has), trying again
-// every hour while it fails: the node runs without them, in Direct mode.
+// keepAgents installs missing relay agents and runs Upkeep, trying again every hour
+// while either fails: the node runs without the agents, in Direct mode, and only
+// Bedrock servers need what Upkeep installs.
 func (s *Service) keepAgents(ctx context.Context) {
-	if len(s.Agents) == 0 {
+	if len(s.Agents) == 0 && s.Upkeep == nil {
 		return
 	}
 	for ctx.Err() == nil {
-		err := FetchAgents(ctx, nil, s.AgentsDir, s.Agents, s.Logf)
+		var errs []error
+		if len(s.Agents) > 0 {
+			if err := FetchAgents(ctx, nil, s.AgentsDir, s.Agents, s.Logf); err != nil {
+				errs = append(errs, fmt.Errorf("installing the relay agents: %w", err))
+			}
+		}
+		if s.Upkeep != nil {
+			errs = append(errs, s.Upkeep(ctx))
+		}
+		err := errors.Join(errs...)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		s.Logf("installing the relay agents failed (trying again in an hour): %v", err)
+		s.Logf("%v (trying again in an hour)", err)
 		sleepCtx(ctx, time.Hour)
 	}
 }

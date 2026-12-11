@@ -5,6 +5,8 @@ package winnode
 import (
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -170,13 +172,18 @@ func hideAccount(hide bool) error {
 }
 
 // DeleteServiceAccount removes the account and its profile (where WSL registered the
-// distro).
-func DeleteServiceAccount() error {
+// distro). Windows cannot delete a profile that is still loaded, as it is for a while
+// after WSL last ran as the account; if pending is not empty, the profile's SID is
+// then written there and CleanupProfiles deletes it later. The account goes either way.
+func DeleteServiceAccount(pending string) error {
 	var errs []error
 	if sid, _, _, err := windows.LookupSID("", ServiceAccount); err == nil {
-		s, _ := windows.UTF16PtrFromString(sid.String())
-		if r, _, e := procDeleteProfile.Call(uintptr(unsafe.Pointer(s)), 0, 0); r == 0 && !errors.Is(e, windows.ERROR_FILE_NOT_FOUND) {
-			errs = append(errs, fmt.Errorf("deleting the service account profile: %w", e))
+		if err := deleteProfile(sid.String()); err != nil {
+			if pending != "" && os.WriteFile(pending, []byte(sid.String()), 0o600) == nil {
+				errs = append(errs, fmt.Errorf("the service account profile is still in use; it is deleted later: %w", err))
+			} else {
+				errs = append(errs, fmt.Errorf("deleting the service account profile: %w", err))
+			}
 		}
 	}
 	name, _ := windows.UTF16PtrFromString(ServiceAccount)
@@ -185,4 +192,36 @@ func DeleteServiceAccount() error {
 	}
 	errs = append(errs, hideAccount(false))
 	return errors.Join(errs...)
+}
+
+// deleteProfile deletes a profile by SID; one that does not exist is not an error.
+func deleteProfile(sid string) error {
+	s, err := windows.UTF16PtrFromString(sid)
+	if err != nil {
+		return err
+	}
+	if r, _, e := procDeleteProfile.Call(uintptr(unsafe.Pointer(s)), 0, 0); r == 0 && !errors.Is(e, windows.ERROR_FILE_NOT_FOUND) {
+		return e
+	}
+	return nil
+}
+
+// CleanupProfiles deletes the profile DeleteServiceAccount could not, once Windows
+// has unloaded it (after WSL stops, or at the latest after a restart). It returns an
+// error while the profile is still there, so that the service tries again later.
+func CleanupProfiles(p Paths) error {
+	b, err := os.ReadFile(p.PendingProfile())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	sid := strings.TrimSpace(string(b))
+	if _, err := windows.StringToSid(sid); err != nil {
+		return os.Remove(p.PendingProfile()) // not a SID: nothing to clean up
+	}
+	if err := deleteProfile(sid); err != nil {
+		return fmt.Errorf("deleting the old service account profile: %w", err)
+	}
+	return os.Remove(p.PendingProfile())
 }

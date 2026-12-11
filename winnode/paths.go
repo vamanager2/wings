@@ -65,6 +65,14 @@ func (p Paths) Volumes() string { return filepath.Join(p.Data, "volumes") }
 func (p Paths) Distro() string  { return filepath.Join(p.Data, "distro") }
 func (p Paths) Migrate() string { return filepath.Join(p.Data, "migrate") }
 
+// Tmp holds downloads the service runs, such as the Visual C++ installer. Like
+// the rest of Data, only SYSTEM and Administrators may write to it.
+func (p Paths) Tmp() string { return filepath.Join(p.Data, "tmp") }
+
+// PendingProfile holds the SID of a user profile the service still has to delete
+// (the WSL-based node's account, see CleanupProfiles).
+func (p Paths) PendingProfile() string { return filepath.Join(p.Data, "pending-profile-delete") }
+
 // Config is written by `vamanager2-node-svc install` (the installer).
 type Config struct {
 	Edition    string `json:"edition"`             // cloud | selfhosted
@@ -95,12 +103,36 @@ func (p Paths) SaveConfig(c Config) error {
 	return writeFileAtomic(p.Config(), append(b, '\n'), 0o644)
 }
 
+// writeFileAtomic replaces path with data. The data is flushed to disk before the rename:
+// without that, a power cut can leave a zero-filled file (seen on NTFS).
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	return replaceFile(path, data, mode, true)
+}
+
+// writeStatusFile is writeFileAtomic without the flush, for the files the service rewrites
+// every few seconds: one lost to a power cut is simply written again.
+func writeStatusFile(path string, data []byte, mode os.FileMode) error {
+	return replaceFile(path, data, mode, false)
+}
+
+func replaceFile(path string, data []byte, mode os.FileMode, flush bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil && flush {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, path)
