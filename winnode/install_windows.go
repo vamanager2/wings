@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/pterodactyl/wings/environment/native"
 )
 
 // DefaultPaths are under %ProgramData%\VAManager2.
@@ -56,14 +58,32 @@ type InstallOptions struct {
 	Logf       func(string, ...any)
 }
 
+// LockDownData closes the data folder to everyone but SYSTEM and Administrators.
+// It holds the node's identity key and the service's control token from the start,
+// and Setup runs downloads from it, so this is done before anything is written
+// (ProgramData lets every user read, and create files in, new folders). The node
+// does the same on its first start after pairing, and also opens the Java runtimes
+// to the servers' accounts. Once the node has done that (its marker file is there)
+// it is not redone, which would walk every server's files.
+func LockDownData(p Paths) error {
+	if fileExists(filepath.Join(p.Data, ".vam2-lockdown")) {
+		return nil
+	}
+	if err := native.LockDown(p.Data); err != nil {
+		return fmt.Errorf("restricting access to %s: %w", p.Data, err)
+	}
+	return nil
+}
+
 // Install sets up (or upgrades) the service and starts it. The node's configuration,
 // identity and game servers are kept on upgrades; a node that ran in WSL is moved over
 // first.
 func Install(ctx context.Context, p Paths, o InstallOptions) error {
-	for _, d := range []string{p.Data, p.Logs()} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
-		}
+	if err := LockDownData(p); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(p.Logs(), 0o755); err != nil {
+		return err
 	}
 	if !fileExists(filepath.Join(o.InstallDir, NodeExe)) {
 		return fmt.Errorf("%s is missing from %s", NodeExe, o.InstallDir)
