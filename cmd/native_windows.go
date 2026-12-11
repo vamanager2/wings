@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/apex/log"
@@ -68,17 +69,48 @@ func setupNativeNode() {
 	log.Info("servers run as native Windows processes, without Docker")
 }
 
-// notifyStopOnStdinClose makes the node shut down when its standard input is
-// closed. The Windows service starts the node with a pipe and closes it to
-// stop the node cleanly, as Windows has no SIGTERM for a child process.
-func notifyStopOnStdinClose(signals chan<- os.Signal) {
+// stdinClosed is closed when the node's standard input ends, if the service
+// started it with VAM2_STOP_ON_STDIN_EOF=1, and nil otherwise. The Windows
+// service starts the node with a pipe and closes it to stop the node cleanly,
+// as Windows has no SIGTERM for a child process. One reader serves both the
+// pairing wait and the running node.
+var stdinClosed = sync.OnceValue(func() chan struct{} {
 	if os.Getenv("VAM2_STOP_ON_STDIN_EOF") != "1" {
-		return
+		return nil
 	}
+	ch := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, bufio.NewReader(os.Stdin))
-		signals <- os.Interrupt
+		close(ch)
 	}()
+	return ch
+})
+
+// notifyStopOnStdinClose makes the node shut down when its standard input is
+// closed.
+func notifyStopOnStdinClose(signals chan<- os.Signal) {
+	if ch := stdinClosed(); ch != nil {
+		go func() {
+			<-ch
+			signals <- os.Interrupt
+		}()
+	}
+}
+
+// stopOnStdinClose returns a context that is also cancelled when the node's
+// standard input is closed, for the wait for pairing (Setup Mode).
+func stopOnStdinClose(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if ch := stdinClosed(); ch != nil {
+		go func() {
+			select {
+			case <-ch:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	return ctx, cancel
 }
 
 // syncNativeFirewall keeps Windows Firewall rules in line with the game ports
