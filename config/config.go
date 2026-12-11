@@ -27,7 +27,10 @@ import (
 	"github.com/pterodactyl/wings/system"
 )
 
-const DefaultLocation = "/etc/vamanager2/config.yml"
+// DefaultLocation is where the configuration file is read from by default:
+// /etc/vamanager2/config.yml on Linux, %ProgramData%\VAManager2\config.yml on
+// Windows.
+var DefaultLocation = defaultLocation()
 
 // DefaultTLSConfig sets sane defaults to use when configuring the internal
 // webserver to listen for public connections.
@@ -466,6 +469,7 @@ func NewAtPath(path string) (*Configuration, error) {
 	if err := defaults.Set(&c); err != nil {
 		return nil, err
 	}
+	applyPlatformDefaults(&c)
 	// Track the location where we created this configuration.
 	c.path = path
 	return &c, nil

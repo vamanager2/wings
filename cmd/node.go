@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -50,7 +51,7 @@ func pairIfNeeded() bool {
 		Edition:       config.Edition,
 		FixedPanelURL: fixedPanelURL(),
 		Version:       system.Version,
-		DataDir:       "/var/lib/vamanager2",
+		DataDir:       config.DefaultRootDirectory(),
 		SetupListen:   setupListen,
 		Logf:          log2.Printf,
 	}
@@ -150,9 +151,9 @@ func forgetPairing(reason error) {
 	log.WithField("reason", reason.Error()).Error("the Panel no longer accepts this node; it will pair again on the next start")
 }
 
-const (
-	relayRunDir     = "/run/vamanager2/relay"
-	relayStatusFile = relayRunDir + "/status.json"
+var (
+	relayRunDir     = filepath.Join(config.RunDirectory(), "relay")
+	relayStatusFile = filepath.Join(relayRunDir, "status.json")
 )
 
 // nodeStatus is what `status --json` prints: the pairing status plus the relay summary
