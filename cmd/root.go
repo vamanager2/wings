@@ -358,6 +358,9 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 	}).Info("configuring internal webserver")
 
 	startRelay(context.Background())
+	if config.NativeProcesses() {
+		go syncNativeFirewall(cmd.Context(), manager)
+	}
 
 	// Create a new HTTP server instance to handle inbound requests from the Panel
 	// and external clients.

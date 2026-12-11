@@ -164,6 +164,7 @@ func lastLine(ctx context.Context, bin string, args ...string) (string, error) {
 	var out, errOut bytes.Buffer
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = agentEnv()
+	hideWindow(cmd)
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
 		if msg := strings.TrimSpace(errOut.String()); msg != "" {

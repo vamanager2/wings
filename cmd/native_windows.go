@@ -2,17 +2,23 @@ package cmd
 
 import (
 	"bufio"
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"time"
 
 	"github.com/apex/log"
 
 	"github.com/pterodactyl/wings/config"
 	"github.com/pterodactyl/wings/environment/native"
+	"github.com/pterodactyl/wings/relay"
 	"github.com/pterodactyl/wings/runtimes"
 	"github.com/pterodactyl/wings/server"
 	"github.com/pterodactyl/wings/system"
+	"github.com/pterodactyl/wings/winnode"
 )
 
 // lockdownVersion is written to the base directory once its permissions are
@@ -66,4 +72,71 @@ func notifyStopOnStdinClose(signals chan<- os.Signal) {
 		_, _ = io.Copy(io.Discard, bufio.NewReader(os.Stdin))
 		signals <- os.Interrupt
 	}()
+}
+
+// syncNativeFirewall keeps Windows Firewall rules in line with the game ports
+// of the node's servers while players connect directly. With a relay the
+// ports stay closed: the relay agent connects out. The rules are tracked in
+// the same file the WSL-based node used, so its rules are taken over.
+func syncNativeFirewall(ctx context.Context, manager *server.Manager) {
+	paths, err := winnode.DefaultPaths()
+	if err != nil {
+		log.WithField("error", err).Warn("firewall rules are not managed")
+		return
+	}
+	n := &winnode.NetSync{Cmd: winnode.ExecCommander{}, Netsh: winnode.NetshExe(), State: paths.Network()}
+	last := "-"
+	apply := func() {
+		var ports []winnode.Port
+		if relayManager == nil || relayManager.Status().Provider == relay.ProviderDirect {
+			ports = gamePorts(manager)
+		}
+		key := fmt.Sprint(ports)
+		if key == last {
+			return
+		}
+		if err := n.Apply(ctx, ports, winnode.NetMirrored, ""); err != nil {
+			log.WithField("error", err).Warn("failed to update the Windows Firewall rules for game ports")
+			return
+		}
+		last = key
+		log.WithField("ports", key).Debug("updated the Windows Firewall rules for game ports")
+	}
+	apply()
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			apply()
+		}
+	}
+}
+
+// gamePorts lists the TCP and UDP ports of every server's allocations.
+func gamePorts(manager *server.Manager) []winnode.Port {
+	set := map[winnode.Port]bool{}
+	for _, s := range manager.All() {
+		for _, ports := range s.Config().Allocations.Mappings {
+			for _, p := range ports {
+				if p > 0 && p < 65536 {
+					set[winnode.Port{Number: p, Proto: "tcp"}] = true
+					set[winnode.Port{Number: p, Proto: "udp"}] = true
+				}
+			}
+		}
+	}
+	out := make([]winnode.Port, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Number != out[j].Number {
+			return out[i].Number < out[j].Number
+		}
+		return out[i].Proto < out[j].Proto
+	})
+	return out
 }

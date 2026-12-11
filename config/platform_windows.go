@@ -33,6 +33,21 @@ func applyPlatformDefaults(c *Configuration) {
 	c.System.Passwd.Directory = filepath.Join(b, "run", "etc")
 	c.System.MachineID.Enable = false
 	c.System.MachineID.Directory = filepath.Join(b, "run", "machine-id")
+
+	// The relay agents are installed with the node, in its program folder.
+	agents := filepath.Join(programDirectory(), "agents")
+	c.Relay.PlayitCLI = filepath.Join(agents, "playit.exe")
+	c.Relay.Playitd = filepath.Join(agents, "playitd.exe")
+	c.Relay.Pangolin = filepath.Join(agents, "pangolin.exe")
+}
+
+// programDirectory is the folder the node's executable is installed in.
+func programDirectory() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return filepath.Join(os.Getenv("ProgramFiles"), "VAManager2 Node")
+	}
+	return filepath.Dir(exe)
 }
 
 // DefaultRootDirectory is where the node keeps its data before a

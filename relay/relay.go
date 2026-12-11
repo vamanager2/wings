@@ -199,7 +199,7 @@ func (m *Manager) processLocked() (Process, bool) {
 		return Process{
 			Name: "playit",
 			Path: bin,
-			Args: []string{"--secret-path", secretFile, "--socket-path", filepath.Join(m.opts.RunDir, "playitd.sock")},
+			Args: []string{"--secret-path", secretFile, "--socket-path", playitSocket(m.opts.RunDir)},
 			Env:  agentEnv(),
 			Prepare: func() error {
 				if err := os.MkdirAll(m.opts.RunDir, 0o700); err != nil {
@@ -228,14 +228,6 @@ func (m *Manager) processLocked() (Process, bool) {
 		}, true
 	}
 	return Process{}, false
-}
-
-func agentEnv() []string {
-	env := []string{"PATH=" + os.Getenv("PATH")}
-	if h := os.Getenv("HOME"); h != "" {
-		env = append(env, "HOME="+h)
-	}
-	return env
 }
 
 // Configure switches the provider. Pangolin credentials may be given with it (or

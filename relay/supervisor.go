@@ -6,7 +6,6 @@ import (
 	"io"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -128,7 +127,7 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	}
 	cmd := exec.CommandContext(ctx, s.proc.Path, s.proc.Args...)
 	cmd.Env = s.proc.Env
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	prepareCmd(cmd)
 	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.StdoutPipe()
 	if err != nil {
