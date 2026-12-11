@@ -718,6 +718,7 @@ func Load(path string) (*Configuration, error) {
 	if err := yaml.Unmarshal(b, c); err != nil {
 		return nil, err
 	}
+	normalizePlatformPaths(c)
 	return c, nil
 }
 
