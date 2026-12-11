@@ -20,7 +20,7 @@ func NewTrayView(st *State, err error) TrayView {
 	switch {
 	case st.Phase == PhaseError:
 		v.Icon, v.Status = "offline", "Problem: "+st.Message
-	case st.Phase == PhaseImporting || st.Phase == PhaseBooting || st.Phase == PhaseStarting:
+	case st.Phase == PhaseMigrating || st.Phase == PhaseStarting:
 		v.Status = "Setting up"
 	case st.Phase == PhaseStopping:
 		v.Icon, v.Status = "offline", "Stopping"

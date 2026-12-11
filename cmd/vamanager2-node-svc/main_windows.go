@@ -1,13 +1,15 @@
 //go:build windows
 
-// vamanager2-node-svc is the VAManager 2.0 Node Windows service. It runs the Linux node
-// in the VAManager2 WSL distro.
+// vamanager2-node-svc is the VAManager 2.0 Node Windows service. It runs the native
+// node (vamanager2-node.exe, installed next to it) and serves the local status page.
 //
 //	vamanager2-node-svc install --edition cloud|selfhosted [--panel URL]   (installer)
 //	vamanager2-node-svc uninstall [--purge]                                  (uninstaller)
 //	vamanager2-node-svc wait [--timeout 15m] [--ini FILE]                    (installer)
+//	vamanager2-node-svc fetch-agents                                         (installer)
 //	vamanager2-node-svc status
 //	vamanager2-node-svc run [--console]                                      (the service)
+//	vamanager2-node-svc migrate-wsl         (the service, once: export a WSL-based node)
 package main
 
 import (
@@ -25,7 +27,11 @@ import (
 
 func main() {
 	if winnode.IsService() {
-		if err := winnode.RunService(); err != nil {
+		run := winnode.RunService
+		if len(os.Args) > 1 && os.Args[1] == "migrate-wsl" {
+			run = winnode.RunMigrationService
+		}
+		if err := run(); err != nil {
 			os.Exit(1)
 		}
 		return
@@ -35,12 +41,18 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "install", "uninstall", "fetch-agents":
+		openSetupLog()
+	}
+	switch os.Args[1] {
 	case "install":
 		err = install(os.Args[2:])
 	case "uninstall":
 		err = uninstall(os.Args[2:])
 	case "wait":
 		err = wait(os.Args[2:])
+	case "fetch-agents":
+		err = fetchAgents()
 	case "status":
 		err = status()
 	case "run":
@@ -49,17 +61,35 @@ func main() {
 		usage()
 	}
 	if err != nil {
+		if setupLog != nil {
+			setupLog.Printf("error: %v", err)
+		}
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: vamanager2-node-svc install|uninstall|wait|status|run")
+	fmt.Fprintln(os.Stderr, "usage: vamanager2-node-svc install|uninstall|wait|fetch-agents|status|run")
 	os.Exit(2)
 }
 
-func logf(f string, a ...any) { fmt.Printf(f+"\n", a...) }
+// logf prints a line and, for the installer's commands, keeps it in
+// %ProgramData%\VAManager2\logs\setup.log (Setup runs them without a console).
+func logf(f string, a ...any) {
+	fmt.Printf(f+"\n", a...)
+	if setupLog != nil {
+		setupLog.Printf(f, a...)
+	}
+}
+
+var setupLog *winnode.FileLog
+
+func openSetupLog() {
+	if p, err := winnode.DefaultPaths(); err == nil && os.MkdirAll(p.Logs(), 0o755) == nil {
+		setupLog = &winnode.FileLog{Path: filepath.Join(p.Logs(), "setup.log"), MaxSize: 2 << 20}
+	}
+}
 
 func install(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
@@ -84,7 +114,8 @@ func install(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// Moving a large node from WSL can take a while.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
 	defer cancel()
 	err = winnode.Install(ctx, paths, winnode.InstallOptions{
 		Edition: *edition, PanelURL: p, InstallDir: filepath.Dir(exe), Exe: exe, Logf: logf,
@@ -126,6 +157,17 @@ func wait(args []string) error {
 		return fmt.Errorf("the node is not ready yet (%s)", st.Phase)
 	}
 	return nil
+}
+
+// fetchAgents installs the relay agents next to the node.
+func fetchAgents() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	return winnode.FetchAgents(ctx, nil, winnode.AgentsDir(filepath.Dir(exe)), winnode.WindowsAgents, logf)
 }
 
 func status() error {

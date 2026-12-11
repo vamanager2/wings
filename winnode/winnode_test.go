@@ -113,23 +113,6 @@ func TestExists(t *testing.T) {
 	}
 }
 
-func TestParseDockerPorts(t *testing.T) {
-	out := "0.0.0.0:25565->25565/tcp, [::]:25565->25565/tcp, 0.0.0.0:25565->25565/udp\n" +
-		"192.168.1.5:19132->19132/udp\n\n" +
-		"0.0.0.0:27015-27016->27015-27016/tcp\n" +
-		"8080/tcp\n"
-	got := ParseDockerPorts(out)
-	want := []Port{{19132, "udp"}, {25565, "tcp"}, {25565, "udp"}, {27015, "tcp"}, {27016, "tcp"}}
-	if len(got) != len(want) {
-		t.Fatalf("got %v", got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("got %v, want %v", got, want)
-		}
-	}
-}
-
 func TestNetSyncOnlyTouchesItsOwnRules(t *testing.T) {
 	f := newFake()
 	n := &NetSync{Cmd: f, Netsh: "netsh.exe", State: filepath.Join(t.TempDir(), "network.json")}
@@ -190,28 +173,95 @@ func TestNetSyncOnlyTouchesItsOwnRules(t *testing.T) {
 	}
 }
 
-func newTestService(t *testing.T, build int) (*Service, *fakeCmd) {
+// fakeProc is a node process the test controls.
+type fakeProc struct {
+	spec    LaunchSpec
+	exit    chan error
+	stopped chan struct{}
+	killed  chan struct{}
+	once    sync.Once
+	// stopExits makes Stop end the process (a node that shuts down cleanly).
+	stopExits bool
+}
+
+func (p *fakeProc) Wait() error { return <-p.exit }
+
+func (p *fakeProc) Stop() {
+	p.once.Do(func() {
+		close(p.stopped)
+		if p.stopExits {
+			p.exit <- nil
+		}
+	})
+}
+
+func (p *fakeProc) Kill() {
+	select {
+	case <-p.killed:
+	default:
+		close(p.killed)
+		p.exit <- errors.New("killed")
+	}
+}
+
+// fakeLauncher records the node processes the service starts.
+type fakeLauncher struct {
+	mu        sync.Mutex
+	procs     []*fakeProc
+	fail      error
+	stopExits bool
+}
+
+func (l *fakeLauncher) Launch(spec LaunchSpec) (Process, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fail != nil {
+		return nil, l.fail
+	}
+	_, _ = spec.Output.Write([]byte("node output\n"))
+	p := &fakeProc{spec: spec, exit: make(chan error, 2), stopped: make(chan struct{}), killed: make(chan struct{}), stopExits: l.stopExits}
+	l.procs = append(l.procs, p)
+	return p, nil
+}
+
+func (l *fakeLauncher) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.procs)
+}
+
+func (l *fakeLauncher) last() *fakeProc {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.procs[len(l.procs)-1]
+}
+
+func newTestService(t *testing.T) (*Service, *fakeCmd, *fakeLauncher) {
 	t.Helper()
 	f := newFake()
+	l := &fakeLauncher{stopExits: true}
 	dir := t.TempDir()
-	s := &Service{
-		Paths:  Paths{Data: filepath.Join(dir, "data")},
-		Config: Config{Edition: "selfhosted", PanelURL: "https://panel.test", InstallDir: `C:\Program Files\VAManager 2.0 Node`},
-		WSL:    &WSL{Cmd: f, Exe: "wsl.exe", Distro: DistroName},
-		Build:  build, WSLConfig: filepath.Join(dir, "profile", ".wslconfig"),
-		Logf:         t.Logf,
-		PollInterval: 10 * time.Millisecond, NetInterval: 10 * time.Millisecond,
-		RetryDelay: 10 * time.Millisecond, KeepAliveDelay: 10 * time.Millisecond,
+	install := filepath.Join(dir, "program")
+	if err := os.MkdirAll(install, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	s.Net = &NetSync{Cmd: f, Netsh: "netsh.exe", State: s.Paths.Network()}
-	f.set("--list", "Ubuntu\n")
-	f.set("is-system-running", "running\n")
-	f.set("/bin/sh -c set -e", "updated\n")
+	exe := filepath.Join(install, NodeExe)
+	if err := os.WriteFile(exe, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := Paths{Data: filepath.Join(dir, "data")}
+	s := &Service{
+		Paths:  p,
+		Config: Config{Edition: "selfhosted", PanelURL: "https://panel.test/", InstallDir: install},
+		Node:   &Node{Cmd: f, Exe: exe, Config: p.NodeConfig(), Launch: l.Launch},
+		Logf:   t.Logf,
+
+		PollInterval: 10 * time.Millisecond, RestartDelay: 10 * time.Millisecond,
+		MaxRestartDelay: 40 * time.Millisecond, StopTimeout: 200 * time.Millisecond,
+	}
+	s.Net = &NetSync{Cmd: f, Netsh: "netsh.exe", State: p.Network()}
 	f.set("status --json", `{"phase":"pairing","edition":"selfhosted","panel_url":"https://panel.test","pairing_code":"BXKS-7Q4M","relay":{"provider":"direct","state":"ok"}}`)
-	f.set("docker ps", "0.0.0.0:25565->25565/tcp, 0.0.0.0:19132->19132/udp\n")
-	f.set("hostname -I", "172.20.0.2 fd00::2\n")
-	f.block["/bin/sleep infinity"] = true
-	return s, f
+	return s, f, l
 }
 
 func waitUntil(t *testing.T, what string, cond func() bool) {
@@ -225,136 +275,163 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func TestServiceFirstStartOnWindows10(t *testing.T) {
-	s, f := newTestService(t, 19045)
+func TestServiceStartsTheNativeNode(t *testing.T) {
+	s, f, l := newTestService(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.Run(ctx); close(done) }()
 
-	waitUntil(t, "port forwarding", func() bool { return f.called("portproxy add") > 0 })
 	waitUntil(t, "pairing.txt", func() bool { _, err := os.Stat(s.Paths.Pairing()); return err == nil })
-	cancel()
-	<-done
-
-	if f.called("--import VAManager2 "+s.Paths.Distro()+" "+filepath.Join(s.Config.InstallDir, RootfsFile)+" --version 2") != 1 {
-		t.Fatalf("distro not imported: %v", f.calls)
+	if l.count() != 1 {
+		t.Fatalf("started %d nodes", l.count())
 	}
-	if f.called("wslpath -u") != 1 {
-		t.Fatal("node files not synced")
+	spec := l.last().spec
+	if spec.Exe != s.Node.Exe || strings.Join(spec.Args, " ") != "--config "+s.Paths.NodeConfig() ||
+		len(spec.Env) != 1 || spec.Env[0] != "VAM2_STOP_ON_STDIN_EOF=1" {
+		t.Fatalf("spec = %+v", spec)
 	}
-	if f.called("/etc/vamanager2/panel-url") != 1 || f.called("https://panel.test") < 1 {
-		t.Fatal("panel URL not written into the distro")
+	if b, _ := os.ReadFile(s.Paths.PanelURL()); string(b) != "https://panel.test\n" {
+		t.Fatalf("panel-url = %q", b)
 	}
 	if b, _ := os.ReadFile(s.Paths.Pairing()); strings.TrimSpace(string(b)) != "BXKS-7Q4M" {
 		t.Fatalf("pairing.txt = %q", b)
 	}
-	if _, err := os.Stat(s.WSLConfig); err == nil {
-		t.Fatal("Windows 10 must not get mirrored networking")
+	if b, _ := os.ReadFile(s.Paths.NodeConsole()); string(b) != "node output\n" {
+		t.Fatalf("console log = %q", b)
 	}
-	if f.called("listenport=25565 connectaddress=172.20.0.2") != 1 || f.called("listenport=19132") != 0 {
-		t.Fatalf("NAT forwarding wrong (UDP cannot be forwarded): %v", f.calls)
+	if f.called("status --json") == 0 || f.called("netsh") != 0 {
+		t.Fatalf("calls: %v", f.calls)
 	}
 
+	cancel()
+	<-done
+	select {
+	case <-l.last().stopped:
+	default:
+		t.Fatal("the node was not asked to stop")
+	}
 	var st State
 	b, _ := os.ReadFile(s.Paths.Status())
-	if err := json.Unmarshal(b, &st); err != nil {
+	if err := json.Unmarshal(b, &st); err != nil || st.Phase != PhaseStopping {
+		t.Fatalf("service-status.json = %s", b)
+	}
+}
+
+func TestServiceKeepsAPairedNodesPanel(t *testing.T) {
+	s, _, _ := newTestService(t)
+	_ = os.MkdirAll(s.Paths.Data, 0o755)
+	_ = os.WriteFile(s.Paths.NodeConfig(), []byte("uuid: x\n"), 0o600)
+	_ = os.WriteFile(s.Paths.PanelURL(), []byte("https://chosen.test\n"), 0o600)
+	if err := s.prepare(); err != nil {
 		t.Fatal(err)
 	}
-	if st.Node == nil || st.Node.PairingCode != "BXKS-7Q4M" || st.Network != NetNAT || len(st.Warnings) != 1 {
-		t.Fatalf("status.json = %s", b)
+	if b, _ := os.ReadFile(s.Paths.PanelURL()); string(b) != "https://chosen.test\n" {
+		t.Fatalf("panel-url changed: %q", b)
 	}
 }
 
-func TestServiceOnWindows11UsesMirroredNetworking(t *testing.T) {
-	s, f := newTestService(t, 22631)
-	f.set("--list", "VAManager2\n")
+func TestServiceRestartsANodeThatExits(t *testing.T) {
+	s, _, l := newTestService(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.Run(ctx); close(done) }()
-	waitUntil(t, "firewall", func() bool { return f.called("firewall add rule") == 2 })
+	waitUntil(t, "online", func() bool { return s.State().Node != nil })
+
+	l.last().exit <- errors.New("exit status 2")
+	waitUntil(t, "offline", func() bool { return s.State().Node == nil })
+	if !strings.Contains(s.State().Message, "exit status 2") {
+		t.Fatalf("message = %q", s.State().Message)
+	}
+	waitUntil(t, "restart", func() bool { return l.count() == 2 })
+	waitUntil(t, "online again", func() bool { return s.State().Node != nil && s.State().Message == "" })
 	cancel()
 	<-done
-
-	if b, _ := os.ReadFile(s.WSLConfig); string(b) != WSLConfigMirrored {
-		t.Fatalf(".wslconfig = %q", b)
-	}
-	if f.called("--shutdown") != 1 {
-		t.Fatal("WSL must restart for the networking mode to apply")
-	}
-	if f.called("--import") != 0 || f.called("portproxy") != 0 {
-		t.Fatalf("unexpected: %v", f.calls)
-	}
-}
-
-func TestServiceRemovesRulesWhenARelayIsChosen(t *testing.T) {
-	s, f := newTestService(t, 22631)
-	f.set("--list", "VAManager2\n")
-	_ = s.Net.Apply(context.Background(), []Port{{25565, "tcp"}}, NetMirrored, "")
-	f.set("status --json", `{"phase":"connected","relay":{"provider":"playit","state":"ok"}}`)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { s.Run(ctx); close(done) }()
-	waitUntil(t, "rule removal", func() bool { return f.called("firewall delete rule") == 1 })
-	cancel()
-	<-done
-	if !s.State().Online() {
-		t.Fatal("a connected node is online")
-	}
-	if _, err := os.Stat(s.Paths.Pairing()); err == nil {
-		t.Fatal("pairing.txt must go once paired")
-	}
 }
 
 func TestServiceRetriesAFailedStart(t *testing.T) {
-	s, f := newTestService(t, 19045)
-	f.fail["--import"] = errors.New("WSL is not installed")
+	s, _, l := newTestService(t)
+	l.fail = errors.New("access denied")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.Run(ctx); close(done) }()
-	waitUntil(t, "error state", func() bool { return s.State().Phase == PhaseError })
-	if !strings.Contains(s.State().Message, "WSL is not installed") {
-		t.Fatalf("message = %q", s.State().Message)
-	}
-	f.mu.Lock()
-	delete(f.fail, "--import")
-	f.mu.Unlock()
-	waitUntil(t, "recovery", func() bool { return s.State().Phase == PhaseRunning })
+	waitUntil(t, "error", func() bool { return strings.Contains(s.State().Message, "access denied") })
+	l.mu.Lock()
+	l.fail = nil
+	l.mu.Unlock()
+	waitUntil(t, "recovery", func() bool { return l.count() == 1 && s.State().Node != nil })
 	cancel()
 	<-done
 }
 
-func TestStopAndUninstall(t *testing.T) {
-	s, f := newTestService(t, 19045)
-	_ = s.Net.Apply(context.Background(), []Port{{25565, "tcp"}}, NetNAT, "172.20.0.2")
-	f.reset()
-	s.Stop(context.Background())
-	if f.called("systemctl stop vamanager2-node") != 1 || f.called("--terminate VAManager2") != 1 {
-		t.Fatalf("stop: %v", f.calls)
-	}
-
-	f.reset()
-	if err := s.Uninstall(context.Background(), false); err != nil {
-		t.Fatal(err)
-	}
-	if f.called("reset --yes") != 1 || f.called("firewall delete") != 1 || f.called("portproxy delete") != 1 || f.called("--unregister") != 0 {
-		t.Fatalf("uninstall (keep data): %v", f.calls)
-	}
-	f.reset()
-	f.fail["reset --yes"] = errors.New("panel unreachable")
-	err := s.Uninstall(context.Background(), true)
-	if err == nil || !strings.Contains(err.Error(), "remove it there by hand") {
+func TestServiceNeedsTheNode(t *testing.T) {
+	s, _, _ := newTestService(t)
+	_ = os.Remove(s.Node.Exe)
+	if err := s.prepare(); err == nil || !strings.Contains(err.Error(), "run the installer again") {
 		t.Fatalf("err = %v", err)
-	}
-	if f.called("--unregister VAManager2") != 1 {
-		t.Fatal("purge must unregister the distro even if unpairing failed")
 	}
 }
 
+func TestServiceKillsANodeThatDoesNotStop(t *testing.T) {
+	s, _, l := newTestService(t)
+	l.stopExits = false
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	waitUntil(t, "started", func() bool { return l.count() == 1 && s.current() != nil })
+	cancel()
+	<-done
+	select {
+	case <-l.last().killed:
+	default:
+		t.Fatal("the node was not killed")
+	}
+}
+
+func TestUninstall(t *testing.T) {
+	s, f, l := newTestService(t)
+	_ = os.MkdirAll(s.Paths.Data, 0o755)
+	_ = s.Net.Apply(context.Background(), []Port{{25565, "tcp"}}, NetMirrored, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	waitUntil(t, "started", func() bool { return s.current() != nil })
+
+	// Not paired: nothing to tell the Panel.
+	f.reset()
+	if err := s.Uninstall(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.called("firewall delete") != 1 || f.called("reset --yes") != 0 {
+		t.Fatalf("uninstall: %v", f.calls)
+	}
+	select {
+	case <-l.last().stopped:
+	default:
+		t.Fatal("the node was not stopped first")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if l.count() != 1 {
+		t.Fatal("the node was started again while uninstalling")
+	}
+
+	_ = os.WriteFile(s.Paths.NodeConfig(), []byte("uuid: x\n"), 0o600)
+	f.fail["reset --yes"] = errors.New("panel unreachable")
+	if err := s.Uninstall(context.Background()); err == nil || !strings.Contains(err.Error(), "remove it there by hand") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.called("--config "+s.Paths.NodeConfig()+" reset --yes") != 1 {
+		t.Fatalf("calls: %v", f.calls)
+	}
+	cancel()
+	<-done
+}
+
 func TestHandler(t *testing.T) {
-	s, f := newTestService(t, 22631)
+	s, f, _ := newTestService(t)
 	s.defaults()
-	st := `{"phase":"pairing","panel_url":"https://panel.test","pairing_code":"BXKS-7Q4M"}`
-	f.set("status --json", st)
+	f.set("status --json", `{"phase":"pairing","panel_url":"https://panel.test","pairing_code":"BXKS-7Q4M"}`)
+	s.running = &running{p: &fakeProc{}, exited: make(chan struct{})}
 	s.poll(context.Background())
 	h := &Handler{Svc: s, Token: func() (string, error) { return "secret-token", nil }}
 
@@ -385,6 +462,13 @@ func TestHandler(t *testing.T) {
 		t.Fatalf("setup outside Setup Mode: %d", w.Code)
 	}
 
+	_ = os.MkdirAll(s.Paths.Logs(), 0o755)
+	_ = os.WriteFile(s.Paths.NodeLog(), []byte("INFO node line\n"), 0o644)
+	if w := do("GET", "/logs", "127.0.0.1:8098", nil); !strings.Contains(w.Body.String(), "INFO node line") {
+		t.Fatalf("logs: %s", w.Body.String())
+	}
+
+	_ = os.WriteFile(s.Paths.NodeConfig(), []byte("uuid: x\n"), 0o600)
 	if w := do("POST", "/api/control/uninstall", "127.0.0.1:8098", map[string]string{"X-Control-Token": "wrong"}); w.Code != http.StatusForbidden {
 		t.Fatalf("bad token: %d", w.Code)
 	}
@@ -394,18 +478,20 @@ func TestHandler(t *testing.T) {
 	if f.called("reset --yes") != 0 {
 		t.Fatal("uninstall ran without authorization")
 	}
-	if w := do("POST", "/api/control/uninstall?purge=1", "127.0.0.1:8098", map[string]string{"X-Control-Token": "secret-token"}); w.Code != http.StatusNoContent {
+	s.running = nil
+	if w := do("POST", "/api/control/uninstall", "127.0.0.1:8098", map[string]string{"X-Control-Token": "secret-token"}); w.Code != http.StatusNoContent {
 		t.Fatalf("uninstall: %d %s", w.Code, w.Body.String())
 	}
-	if f.called("--unregister") != 1 {
-		t.Fatal("purge not applied")
+	if f.called("reset --yes") != 1 {
+		t.Fatal("not unpaired")
 	}
 }
 
 func TestSetupProxy(t *testing.T) {
-	s, f := newTestService(t, 22631)
+	s, f, _ := newTestService(t)
 	s.defaults()
 	f.set("status --json", `{"phase":"setup","setup_code":"ABCD-1234","setup_url":"http://localhost:8099/setup"}`)
+	s.running = &running{p: &fakeProc{}, exited: make(chan struct{})}
 	s.poll(context.Background())
 	h := &Handler{Svc: s, Token: func() (string, error) { return "", nil }}
 	r := httptest.NewRequest("GET", "/", nil)
@@ -423,6 +509,38 @@ func TestSetupProxy(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("proxy: %d", w.Code)
+	}
+}
+
+func TestNodeStatusSkipsNoise(t *testing.T) {
+	f := newFake()
+	n := &Node{Cmd: f, Exe: "node.exe", Config: "c.yml"}
+	f.set("status --json", "some warning\n{\"phase\":\"connected\",\"node_uuid\":\"u\"}\n")
+	st, err := n.Status(context.Background())
+	if err != nil || st.Phase != "connected" || st.NodeUUID != "u" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	f.set("status --json", "garbage")
+	if _, err := n.Status(context.Background()); err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+func TestCappedWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.log")
+	w, err := newCappedWriter(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if n, err := w.Write([]byte("0123456")); n != 7 || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	_ = w.Close()
+	b, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(b), "0123456012\r\n[output cut off") {
+		t.Fatalf("%q", b)
 	}
 }
 
@@ -459,7 +577,7 @@ func TestFileLogRotates(t *testing.T) {
 func TestWaitReadyAndINI(t *testing.T) {
 	p := Paths{Data: t.TempDir()}
 	s := &Service{Paths: p, Config: Config{Edition: "cloud"}}
-	s.update(func(st *State) { st.Phase = PhaseImporting })
+	s.update(func(st *State) { st.Phase = PhaseMigrating })
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	go func() {
