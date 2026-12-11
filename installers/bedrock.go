@@ -2,12 +2,14 @@ package installers
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -18,6 +20,9 @@ var bedrockKeep = map[string]bool{
 	"whitelist.json":    true,
 	"permissions.json":  true,
 }
+
+// allowListOn matches the allow-list line of a new server.properties.
+var allowListOn = regexp.MustCompile(`(?m)^allow-list=true(\r?)$`)
 
 // maxUnpacked bounds what an archive may unpack to.
 const maxUnpacked = 4 << 30
@@ -105,7 +110,18 @@ func installBedrock(ctx context.Context, c *Context) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		err = c.Files.Write(clean, io.LimitReader(r, int64(f.UncompressedSize64))) //nolint:gosec // bounded above
+		var src io.Reader = io.LimitReader(r, int64(f.UncompressedSize64)) //nolint:gosec // bounded above
+		if clean == "server.properties" {
+			// A new server lets anyone join, like a Java server: Bedrock ships with its
+			// allowlist on, and the Panel has no allowlist screen for it.
+			b, err := io.ReadAll(io.LimitReader(src, 1<<20))
+			if err != nil {
+				r.Close()
+				return Result{}, err
+			}
+			src = bytes.NewReader(allowListOn.ReplaceAll(b, []byte("allow-list=false$1")))
+		}
+		err = c.Files.Write(clean, src)
 		r.Close()
 		if err != nil {
 			return Result{}, fmt.Errorf("unpacking %s: %w", clean, err)
