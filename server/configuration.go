@@ -14,6 +14,11 @@ type EggConfiguration struct {
 	// or basically any type of access on the server by any user. This is NOT the same
 	// as a per-user denylist, this is defined at the Egg level.
 	FileDenylist []string `json:"file_denylist"`
+
+	// NativeInstaller names the installer a native (Windows) node runs instead
+	// of the egg's install script, which needs Docker: "paper", "forge"...
+	// (see the installers package). Empty if the egg has none.
+	NativeInstaller string `json:"native_installer"`
 }
 
 type ConfigurationMeta struct {
