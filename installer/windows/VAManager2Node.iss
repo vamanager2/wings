@@ -119,6 +119,10 @@ begin
   Result := '{#Edition}' = 'selfhosted';
 end;
 
+(* Only for programs that also exist in SysWOW64 (net.exe, taskkill.exe...). Setup is a
+   32-bit program, and Inno Setup 7's Exec does not turn off file system redirection, so
+   System32\wsl.exe and other 64-bit-only programs are "not found" (Inno Setup 6 found
+   them). Anything else is run through the node's own 64-bit programs in the app folder. *)
 function Sys(const Exe: String): String;
 begin
   Result := ExpandConstant('{sys}\') + Exe;
