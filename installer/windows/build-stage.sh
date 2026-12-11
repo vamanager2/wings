@@ -1,30 +1,37 @@
 #!/bin/sh
-# Prepares what the Windows installers package, from the Linux release assets in DIST
-# (installer/build-release.sh):
+# Prepares what the Windows installers package:
 #
-#   DIST/windows-{cloud,selfhosted}/  vamanager2-node-svc.exe  vamanager2-tray.exe
-#                                     vamanager2-rootfs.tar.gz linux/{vamanager2-node,...}
+#   DIST/windows-{cloud,selfhosted}/  vamanager2-node.exe  vamanager2-node-svc.exe  vamanager2-tray.exe
 #
-#   installer/windows/build-stage.sh [DIST]     (needs Go and Docker)
+#   installer/windows/build-stage.sh VERSION [DIST]     (needs Go)
 # Then on Windows: iscc /DEdition=cloud /DAppVersion=X /DStage=DIST\windows-cloud VAManager2Node.iss
+#
+# The node is the native Windows build: game servers run as Windows processes, with no
+# WSL or Docker. The relay agents are not staged; Setup downloads them (winnode/agents.go).
 set -eu
+VERSION="${1:?usage: build-stage.sh VERSION [DIST]}"
+VERSION="${VERSION#v}"
+DIST="${2:-dist}"
+CLOUD_BACKEND="${CLOUD_BACKEND:-https://manager.shiftytech.dev}"
 cd "$(dirname "$0")/../.."
-DIST="${1:-dist}"
-[ -f "$DIST/vamanager2-rootfs.tar.gz" ] || DIST="$DIST" installer/windows/build-rootfs.sh
+
+PKG=github.com/pterodactyl/wings
+build() {
+  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath "$@"
+}
 
 BIN="$(mktemp -d)"
 trap 'rm -rf "$BIN"' EXIT
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BIN/vamanager2-node-svc.exe" ./cmd/vamanager2-node-svc
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o "$BIN/vamanager2-tray.exe" ./cmd/vamanager2-tray
+build -ldflags="-s -w -X $PKG/system.Version=$VERSION" -o "$BIN/vamanager2-node-svc.exe" ./cmd/vamanager2-node-svc
+build -ldflags="-s -w -H windowsgui -X $PKG/system.Version=$VERSION" -o "$BIN/vamanager2-tray.exe" ./cmd/vamanager2-tray
 
 for edition in cloud selfhosted; do
   st="$DIST/windows-$edition"
   rm -rf "$st"
-  mkdir -p "$st/linux"
+  mkdir -p "$st"
+  flags="-s -w -X $PKG/system.Version=$VERSION -X $PKG/config.Edition=$edition"
+  [ "$edition" = cloud ] && flags="$flags -X $PKG/config.BackendURL=$CLOUD_BACKEND"
+  build -ldflags="$flags" -o "$st/vamanager2-node.exe" .
   cp "$BIN/vamanager2-node-svc.exe" "$BIN/vamanager2-tray.exe" "$st/"
-  ln -f "$DIST/vamanager2-rootfs.tar.gz" "$st/" 2> /dev/null || cp "$DIST/vamanager2-rootfs.tar.gz" "$st/"
-  install -m 0755 "$DIST/vamanager2-node-$edition-linux-amd64" "$st/linux/vamanager2-node"
-  install -m 0755 "$DIST/vamanager2-fetch-agents.sh" "$st/linux/vamanager2-fetch-agents.sh"
-  install -m 0644 "$DIST/vamanager2-node.service" "$st/linux/vamanager2-node.service"
 done
 echo "Staged $DIST/windows-cloud and $DIST/windows-selfhosted"

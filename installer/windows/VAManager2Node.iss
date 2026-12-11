@@ -2,9 +2,13 @@
 ;
 ;   iscc /DEdition=cloud|selfhosted /DAppVersion=2.0.0 /DStage=<dir> VAManager2Node.iss
 ;
-; <Stage> holds vamanager2-node-svc.exe, vamanager2-tray.exe, vamanager2-rootfs.tar.gz
-; and linux\ (vamanager2-node for this edition, vamanager2-fetch-agents.sh,
-; vamanager2-node.service). Add /DSign with /Ssigntool=... to sign setup and uninstaller.
+; <Stage> holds vamanager2-node.exe (the native node of this edition), vamanager2-node-svc.exe
+; and vamanager2-tray.exe (installer/windows/build-stage.sh). The relay agents are not
+; shipped: Setup downloads them from their official releases (pinned sha256 digests).
+; Add /DSign with /Ssigntool=... to sign setup and uninstaller.
+;
+; No WSL, no Docker and no Hyper-V: game servers run as plain Windows processes, so this
+; works on every edition of Windows 10 and 11, Home included.
 ;
 ; Command line: /VERYSILENT [/PANEL=https://panel.example.com]   (self-hosted)
 ; The pairing code is then in %ProgramData%\VAManager2\pairing.txt.
@@ -32,6 +36,7 @@
 #endif
 
 #define SvcExe "vamanager2-node-svc.exe"
+#define NodeExe "vamanager2-node.exe"
 #define TrayExe "vamanager2-tray.exe"
 #define StatusPage "http://127.0.0.1:8098/"
 
@@ -49,7 +54,7 @@ DisableReadyPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0.19045
+MinVersion=10.0.17763
 OutputDir=..\..\dist
 OutputBaseFilename={#OutName}
 SetupIconFile=art\app.ico
@@ -58,9 +63,8 @@ UninstallDisplayName=VAManager 2.0 Node{#EditionName}
 WizardStyle=modern
 WizardImageFile=art\wizard-image.bmp,art\wizard-image-200.bmp
 WizardSmallImageFile=art\wizard-small.bmp,art\wizard-small-200.bmp
-; The rootfs is already gzip-compressed.
-Compression=lzma2/fast
-SolidCompression=no
+Compression=lzma2/max
+SolidCompression=yes
 CloseApplications=force
 RestartApplications=no
 SetupLogging=yes
@@ -70,13 +74,12 @@ SignedUninstaller=yes
 #endif
 
 [Messages]
-WelcomeLabel2=This installs the VAManager 2.0 Node on your computer, so your VAManager 2.0 Panel can run game servers here.%n%nIt uses Windows Subsystem for Linux (WSL 2), which Setup installs if needed (this can require a restart).
+WelcomeLabel2=This installs the VAManager 2.0 Node on your computer, so your VAManager 2.0 Panel can run game servers here.%n%nThe game servers run as normal Windows programs, each under its own restricted account. Nothing else is needed: no WSL, no Docker and no restart.
 
 [Files]
+Source: "{#Stage}\{#NodeExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\{#SvcExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\{#TrayExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\vamanager2-rootfs.tar.gz"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\linux\*"; DestDir: "{app}\linux"; Flags: ignoreversion
 Source: "art\app.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -87,14 +90,20 @@ Name: "{autoprograms}\VAManager 2.0 Node tray icon"; Filename: "{app}\{#TrayExe}
 ; The tray icon starts for every user at sign-in.
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "VAManager2Tray"; ValueData: """{app}\{#TrayExe}"""; Flags: uninsdeletevalue
 
+[InstallDelete]
+; Left by the WSL-based node of earlier 2.0 builds.
+Type: files; Name: "{app}\vamanager2-rootfs.tar.gz"
+Type: filesandordirs; Name: "{app}\linux"
+
 [UninstallDelete]
-Type: dirifempty; Name: "{app}\linux"
+; The relay agents Setup downloaded.
+Type: filesandordirs; Name: "{app}\agents"
 Type: dirifempty; Name: "{app}"
 
 [Code]
 const
   RunOnceKey = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
-  MinBuild = 19045;
+  MinBuild = 17763;
   MinFreeGB = 10;
 
 var
@@ -124,34 +133,6 @@ end;
 
 { --- pre-checks ------------------------------------------------------------------------ }
 
-function VirtualizationAvailable: Boolean;
-var
-  Locator, Service, Items, Item: Variant;
-  I: Integer;
-begin
-  Result := True; { if WMI fails, let WSL report the problem later }
-  try
-    Locator := CreateOleObject('WbemScripting.SWbemLocator');
-    Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Items := Service.ExecQuery('SELECT HypervisorPresent FROM Win32_ComputerSystem');
-    for I := 0 to Items.Count - 1 do
-    begin
-      Item := Items.ItemIndex(I);
-      if Item.HypervisorPresent then
-        exit; { a hypervisor already runs, so virtualization is on }
-    end;
-    Items := Service.ExecQuery('SELECT VirtualizationFirmwareEnabled FROM Win32_Processor');
-    for I := 0 to Items.Count - 1 do
-    begin
-      Item := Items.ItemIndex(I);
-      if not Item.VirtualizationFirmwareEnabled then
-        Result := False;
-    end;
-  except
-    Log('virtualization check failed: ' + GetExceptionMessage);
-  end;
-end;
-
 function InitializeSetup: Boolean;
 var
   Ver: TWindowsVersion;
@@ -161,9 +142,7 @@ begin
   Result := True;
   GetWindowsVersionEx(Ver);
   if Ver.Build < MinBuild then
-    Msg := 'VAManager 2.0 Node needs Windows 10 22H2 (build 19045) or newer. Please update Windows first.'
-  else if not VirtualizationAvailable then
-    Msg := 'Hardware virtualization is turned off. Turn on Intel VT-x / AMD-V (SVM) in your BIOS/UEFI settings, then run Setup again.'
+    Msg := 'VAManager 2.0 Node needs Windows 10 version 1809 or newer. Please update Windows first.'
   else if GetSpaceOnDisk64(ExpandConstant('{commonappdata}'), Free, Total) and (Free < Int64(MinFreeGB) * 1024 * 1024 * 1024) then
     Msg := Format('At least %d GB of free disk space is needed on the system drive for the node and its game servers.', [MinFreeGB]);
   if Msg <> '' then
@@ -174,45 +153,12 @@ begin
   end;
 end;
 
-{ --- WSL ------------------------------------------------------------------------------- }
-
-function WSLReady: Boolean;
-begin
-  { Only the current WSL (from the Store / MSI) knows --version; the old inbox one does not. }
-  Result := RunHidden(Sys('wsl.exe'), '--version') = 0;
-end;
-
-function ResumeParams: String;
-var
-  I: Integer;
-begin
-  Result := '';
-  for I := 1 to ParamCount do
-    if CompareText(Copy(ParamStr(I), 1, 7), '/PANEL=') <> 0 then
-      Result := Result + ' "' + ParamStr(I) + '"';
-  if IsSelfHosted and (PanelPage <> nil) and (Trim(PanelPage.Values[0]) <> '') then
-    Result := Result + ' "/PANEL=' + Trim(PanelPage.Values[0]) + '"';
-end;
-
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   { Upgrades: stop the running service and tray so their files can be replaced. }
   RunHidden(Sys('net.exe'), 'stop VAManager2Node');
   RunHidden(Sys('taskkill.exe'), '/IM {#TrayExe} /F');
-
-  if not WSLReady then
-  begin
-    WizardForm.PreparingLabel.Caption := 'Installing Windows Subsystem for Linux...';
-    RunHidden(Sys('wsl.exe'), '--install --no-distribution');
-    if not WSLReady then
-    begin
-      { Windows features were enabled: continue after the restart. }
-      RegWriteStringValue(HKLM, RunOnceKey, 'VAManager2NodeSetup', '"' + ExpandConstant('{srcexe}') + '"' + ResumeParams);
-      NeedsRestart := True;
-      Result := 'Windows Subsystem for Linux was installed and needs a restart. Setup continues automatically after you sign in again.';
-    end;
-  end;
 end;
 
 { --- pages ----------------------------------------------------------------------------- }
@@ -378,7 +324,7 @@ begin
     CodeCaption.Caption := '';
     CodeLabel.Caption := '';
     CopyButton.Visible := False;
-    HintLabel.Caption := 'The first start can take a while. The pairing code will appear in the tray icon and at {#StatusPage}' + #13#10#13#10 +
+    HintLabel.Caption := 'The pairing code will appear in the tray icon and at {#StatusPage}' + #13#10#13#10 +
       GetIniString('node', 'message', '', Ini);
   end;
 end;
@@ -389,31 +335,32 @@ var
   Code, I: Integer;
   Progress: TOutputMarqueeProgressWizardPage;
 begin
-  WizardForm.StatusLabel.Caption := 'Updating Windows Subsystem for Linux...';
-  RunHidden(Sys('wsl.exe'), '--update');
-  RunHidden(Sys('wsl.exe'), '--set-default-version 2');
+  { Without the relay agents the node still runs (Direct mode); the service tries again
+    later, so a download problem does not stop Setup. }
+  WizardForm.StatusLabel.Caption := 'Downloading the relay agents (playit.gg, Pangolin)...';
+  RunHidden(ExpandConstant('{app}\{#SvcExe}'), 'fetch-agents');
 
-  WizardForm.StatusLabel.Caption := 'Setting up the node service...';
+  { An earlier node that ran in WSL is moved over first, with its game servers. }
+  WizardForm.StatusLabel.Caption := 'Setting up the node service (moving game servers from WSL, if any, can take a while)...';
   Params := 'install --edition {#Edition}';
   if IsSelfHosted and (PanelPage <> nil) and (Trim(PanelPage.Values[0]) <> '') then
     Params := Params + ' --panel "' + Trim(PanelPage.Values[0]) + '"';
   Code := RunHidden(ExpandConstant('{app}\{#SvcExe}'), Params);
   if Code <> 0 then
   begin
-    SuppressibleMsgBox('The node service could not be set up (error ' + IntToStr(Code) + '). See the setup log for details.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('The node service could not be set up (error ' + IntToStr(Code) + ').' + #13#10#13#10 +
+      'What went wrong is in ' + ExpandConstant('{commonappdata}') + '\VAManager2\logs\setup.log. Run Setup again to retry.', mbError, MB_OK, IDOK);
     exit;
   end;
   ExecAsOriginalUser(ExpandConstant('{app}\{#TrayExe}'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
   if WizardSilent then
     exit; { the pairing code goes to %ProgramData%\VAManager2\pairing.txt }
 
-  { First start: the service creates the WSL distro and starts the node. }
   Ini := ExpandConstant('{tmp}\node.ini');
-  Progress := CreateOutputMarqueeProgressPage('Starting the node',
-    'The first start sets up the node''s Linux environment. This can take a few minutes.');
+  Progress := CreateOutputMarqueeProgressPage('Starting the node', 'This takes a few seconds.');
   Progress.Show;
   try
-    for I := 1 to 6 * 15 do { up to 15 minutes, 10 s at a time }
+    for I := 1 to 6 * 3 do { up to 3 minutes, 10 s at a time }
     begin
       Progress.Animate;
       RunHidden(ExpandConstant('{app}\{#SvcExe}'), 'wait --timeout 10s --ini "' + Ini + '"');
