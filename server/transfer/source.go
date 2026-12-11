@@ -47,6 +47,18 @@ func (t *Transfer) PushArchiveToTarget(url, token string) ([]byte, error) {
 		}
 	}(ctx2, a.Progress(), time.NewTicker(5*time.Second))
 
+	// Chunks get through the proxies in front of a node; a destination that predates them
+	// gets the whole archive in one request instead.
+	v, err := t.pushChunked(ctx, url, token, a)
+	if !errors.Is(err, errNoSessions) {
+		if err == nil {
+			cancel2()
+			t.SendMessage("Finished streaming archive to destination.")
+		}
+		return v, err
+	}
+	t.Log().Info("the destination node does not take transfers in chunks; sending it in one request")
+
 	// Create a new request using the pipe as the body.
 	body, writer := io.Pipe()
 	defer body.Close()
