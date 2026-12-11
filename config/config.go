@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -877,6 +878,11 @@ func ConfigureTimezone() error {
 			}
 
 			_config.System.Timezone = "UTC"
+			// Windows has neither file nor timedatectl. Its servers are native
+			// processes that use the Windows time zone, not this setting.
+			if runtime.GOOS == "windows" {
+				return nil
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
 			defer cancel()
 			// Okay, file isn't found on this OS, we will try using timedatectl to handle this. If this

@@ -46,6 +46,8 @@ func pairIfNeeded() bool {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx, stopStdin := stopOnStdinClose(ctx) // how the Windows service stops the node
+	defer stopStdin()
 
 	b := &pairing.Bootstrap{
 		Paths:         paths,

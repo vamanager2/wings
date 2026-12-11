@@ -51,3 +51,23 @@ func TestWindowsAgentsArePinned(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepAgentsRunsUpkeep(t *testing.T) {
+	calls := 0
+	s := &Service{Logf: t.Logf, Upkeep: func(context.Context) error { calls++; return nil }}
+	s.keepAgents(context.Background())
+	if calls != 1 {
+		t.Fatalf("Upkeep ran %d times, want 1", calls)
+	}
+}
+
+func TestVCRuntimeExitCodes(t *testing.T) {
+	for code, ok := range map[int]bool{0: true, 3010: true, 1638: true, 1: false, 1603: false, 1602: false} {
+		if vcRuntimeExitOK(code) != ok {
+			t.Errorf("exit code %d: ok=%v, want %v", code, !ok, ok)
+		}
+	}
+	if len(VCRuntime.SHA256) != 64 || !strings.Contains(strings.ToLower(VCRuntime.URL), VCRuntime.SHA256) {
+		t.Errorf("the pinned digest does not match the one in Microsoft's URL")
+	}
+}

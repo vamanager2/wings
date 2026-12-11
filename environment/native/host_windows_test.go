@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -226,5 +227,65 @@ func TestWindowsHostUsage(t *testing.T) {
 func TestAccountName(t *testing.T) {
 	if got := AccountName("0A1B2C3D-4E5F-6789-abcd-ef0123456789"); got != "vam2-0a1b2c3d4e5f" || len(got) > 20 {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// usersAccess returns the access mask BUILTIN\Users is granted on path, and
+// whether that grant is inherited by what is inside.
+func usersAccess(t *testing.T, path string) (mask windows.ACCESS_MASK, inherits bool) {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, _ := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			t.Fatal(err)
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			continue
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if sid.Equals(users) {
+			mask |= ace.Mask
+			inherits = inherits || ace.Header.AceFlags&(windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE) != 0
+		}
+	}
+	return mask, inherits
+}
+
+// A locked-down directory made listable lets Users list and open it (Java's
+// toRealPath needs both), but grants nothing on what is inside.
+func TestAllowUsersList(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "base")
+	if err := LockDown(dir); err != nil {
+		t.Fatal(err)
+	}
+	if mask, _ := usersAccess(t, dir); mask != 0 {
+		t.Fatalf("Users still has access %#x after LockDown", mask)
+	}
+	if err := AllowUsersList(dir); err != nil {
+		t.Fatal(err)
+	}
+	const need = windows.FILE_LIST_DIRECTORY | windows.SYNCHRONIZE | windows.FILE_TRAVERSE
+	mask, inherits := usersAccess(t, dir)
+	if mask&need != need {
+		t.Fatalf("Users has %#x on the directory, need %#x", mask, need)
+	}
+	if inherits {
+		t.Fatal("the Users grant is inherited by what is inside")
+	}
+	child := filepath.Join(dir, "server")
+	if err := os.Mkdir(child, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if mask, _ := usersAccess(t, child); mask != 0 {
+		t.Fatalf("Users has %#x on a directory inside", mask)
 	}
 }

@@ -2,11 +2,14 @@ package installers
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -17,6 +20,9 @@ var bedrockKeep = map[string]bool{
 	"whitelist.json":    true,
 	"permissions.json":  true,
 }
+
+// allowListOn matches the allow-list line of a new server.properties.
+var allowListOn = regexp.MustCompile(`(?m)^allow-list=true(\r?)$`)
 
 // maxUnpacked bounds what an archive may unpack to.
 const maxUnpacked = 4 << 30
@@ -104,11 +110,38 @@ func installBedrock(ctx context.Context, c *Context) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		err = c.Files.Write(clean, io.LimitReader(r, int64(f.UncompressedSize64))) //nolint:gosec // bounded above
+		var src io.Reader = io.LimitReader(r, int64(f.UncompressedSize64)) //nolint:gosec // bounded above
+		if clean == "server.properties" {
+			// A new server lets anyone join, like a Java server: Bedrock ships with its
+			// allowlist on, and the Panel has no allowlist screen for it.
+			b, err := io.ReadAll(io.LimitReader(src, 1<<20))
+			if err != nil {
+				r.Close()
+				return Result{}, err
+			}
+			src = bytes.NewReader(allowListOn.ReplaceAll(b, []byte("allow-list=false$1")))
+		}
+		err = c.Files.Write(clean, src)
 		r.Close()
 		if err != nil {
 			return Result{}, fmt.Errorf("unpacking %s: %w", clean, err)
 		}
 	}
+	if c.Windows && !vcRuntimePresent() {
+		c.log("The Bedrock server needs the Microsoft Visual C++ runtime, which this PC does not have yet. " +
+			"The node installs it in the background; if the server does not start, run the node's Setup again.")
+	}
 	return Result{}, nil
+}
+
+// vcRuntimePresent reports whether Windows has the Visual C++ runtime DLLs the
+// Windows Bedrock server loads (VCRUNTIME140.dll, VCRUNTIME140_1.dll, MSVCP140.dll).
+func vcRuntimePresent() bool {
+	sys := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	for _, dll := range []string{"vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"} {
+		if _, err := os.Stat(filepath.Join(sys, dll)); err != nil {
+			return false
+		}
+	}
+	return true
 }

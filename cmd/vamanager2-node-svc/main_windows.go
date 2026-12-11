@@ -14,6 +14,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -159,15 +160,27 @@ func wait(args []string) error {
 	return nil
 }
 
-// fetchAgents installs the relay agents next to the node.
+// fetchAgents installs the relay agents next to the node, and the Visual C++
+// runtime Bedrock servers need if Windows does not have it yet.
 func fetchAgents() error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	paths, err := winnode.DefaultPaths()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	return winnode.FetchAgents(ctx, nil, winnode.AgentsDir(filepath.Dir(exe)), winnode.WindowsAgents, logf)
+	// The data folder is locked to administrators before anything is run from it.
+	if err := winnode.LockDownData(paths); err != nil {
+		return err
+	}
+	return errors.Join(
+		winnode.FetchAgents(ctx, nil, winnode.AgentsDir(filepath.Dir(exe)), winnode.WindowsAgents, logf),
+		winnode.EnsureVCRuntime(ctx, nil, paths.Tmp(), logf),
+	)
 }
 
 func status() error {

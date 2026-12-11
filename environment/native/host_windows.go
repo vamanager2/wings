@@ -150,6 +150,19 @@ func AllowUsersRead(dir string) error {
 	return icacls(dir, "/grant", "*S-1-5-32-545:(OI)(CI)RX", "/Q")
 }
 
+// AllowUsersList lets every local user (and so every server account) list
+// dir itself, and nothing below it. A server's own folder sits under
+// directories locked down to SYSTEM and Administrators, and Java's
+// Path.toRealPath (which Paper's launcher uses) looks up every directory of a
+// path by name, from the drive down, which needs this on each parent. Only
+// names are listed; files and subfolders keep their own permissions.
+func AllowUsersList(dir string) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	return icacls(dir, "/grant", "*S-1-5-32-545:(RX)", "/Q")
+}
+
 // Remove deletes the server's account and home directory.
 func (h *WindowsHost) Remove(serverID, home string) error {
 	var errs []error

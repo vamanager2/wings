@@ -8,13 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/apex/log"
 
 	"github.com/pterodactyl/wings/config"
 	"github.com/pterodactyl/wings/environment/native"
-	"github.com/pterodactyl/wings/relay"
 	"github.com/pterodactyl/wings/runtimes"
 	"github.com/pterodactyl/wings/server"
 	"github.com/pterodactyl/wings/system"
@@ -23,7 +23,8 @@ import (
 
 // lockdownVersion is written to the base directory once its permissions are
 // set, so that they are not re-applied to every file on each start.
-const lockdownVersion = "1"
+// Version 2 lets the servers' accounts list the directories above their own.
+const lockdownVersion = "2"
 
 // setupNativeNode prepares a native Windows node, where every server runs as
 // a process under its own hidden local account. The node's directory is
@@ -43,6 +44,12 @@ func setupNativeNode() {
 		if err := native.AllowUsersRead(runtimesDir); err != nil {
 			log.WithField("error", err).Fatal("failed to allow servers to read the Java runtimes")
 		}
+		// The directories above each server's files, home and Java runtime.
+		for _, d := range []string{base, cfg.System.RootDirectory, filepath.Join(cfg.System.RootDirectory, "homes"), cfg.System.Data} {
+			if err := native.AllowUsersList(d); err != nil {
+				log.WithField("error", err).WithField("directory", d).Fatal("failed to let servers find their files")
+			}
+		}
 		if err := os.WriteFile(marker, []byte(lockdownVersion), 0o600); err != nil {
 			log.WithField("error", err).Warn("failed to record the node directory's permissions")
 		}
@@ -61,23 +68,55 @@ func setupNativeNode() {
 	log.Info("servers run as native Windows processes, without Docker")
 }
 
-// notifyStopOnStdinClose makes the node shut down when its standard input is
-// closed. The Windows service starts the node with a pipe and closes it to
-// stop the node cleanly, as Windows has no SIGTERM for a child process.
-func notifyStopOnStdinClose(signals chan<- os.Signal) {
+// stdinClosed is closed when the node's standard input ends, if the service
+// started it with VAM2_STOP_ON_STDIN_EOF=1, and nil otherwise. The Windows
+// service starts the node with a pipe and closes it to stop the node cleanly,
+// as Windows has no SIGTERM for a child process. One reader serves both the
+// pairing wait and the running node.
+var stdinClosed = sync.OnceValue(func() chan struct{} {
 	if os.Getenv("VAM2_STOP_ON_STDIN_EOF") != "1" {
-		return
+		return nil
 	}
+	ch := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, bufio.NewReader(os.Stdin))
-		signals <- os.Interrupt
+		close(ch)
 	}()
+	return ch
+})
+
+// notifyStopOnStdinClose makes the node shut down when its standard input is
+// closed.
+func notifyStopOnStdinClose(signals chan<- os.Signal) {
+	if ch := stdinClosed(); ch != nil {
+		go func() {
+			<-ch
+			signals <- os.Interrupt
+		}()
+	}
+}
+
+// stopOnStdinClose returns a context that is also cancelled when the node's
+// standard input is closed, for the wait for pairing (Setup Mode).
+func stopOnStdinClose(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if ch := stdinClosed(); ch != nil {
+		go func() {
+			select {
+			case <-ch:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	return ctx, cancel
 }
 
 // syncNativeFirewall keeps Windows Firewall rules in line with the game ports
-// of the node's servers while players connect directly. With a relay the
-// ports stay closed: the relay agent connects out. The rules are tracked in
-// the same file the WSL-based node used, so its rules are taken over.
+// of the node's servers. They are open whatever the relay, so players on the
+// local network (or with a forwarded port) can always join directly. The rules
+// are tracked in the same file the WSL-based node used, so its rules are taken
+// over.
 func syncNativeFirewall(ctx context.Context, manager *server.Manager) {
 	paths, err := winnode.DefaultPaths()
 	if err != nil {
@@ -87,10 +126,7 @@ func syncNativeFirewall(ctx context.Context, manager *server.Manager) {
 	n := &winnode.NetSync{Cmd: winnode.ExecCommander{}, Netsh: winnode.NetshExe(), State: paths.Network()}
 	last := "-"
 	apply := func() {
-		var ports []winnode.Port
-		if relayManager == nil || relayManager.Status().Provider == relay.ProviderDirect {
-			ports = gamePorts(manager)
-		}
+		ports := gamePorts(manager)
 		key := fmt.Sprint(ports)
 		if key == last {
 			return
