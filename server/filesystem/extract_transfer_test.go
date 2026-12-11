@@ -5,9 +5,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/require"
 )
@@ -40,4 +44,31 @@ func TestExtractTransferKeepsDenylistedFiles(t *testing.T) {
 		_, err := os.Stat(filepath.Join(root, name))
 		require.NoError(t, err, name)
 	}
+}
+
+// The target node checks the transfer with a SHA-256 of the bytes it extracted, so
+// extraction must read the whole stream, trailing padding included, or every transfer
+// fails with "checksums don't match".
+func TestExtractTransferReadsTheWholeStream(t *testing.T) {
+	src, srcRoot := NewFs()
+	t.Cleanup(func() { _ = os.RemoveAll(srcRoot.root) })
+	require.NoError(t, srcRoot.CreateServerFileFromString("server.properties", "server-port=25565\n"))
+	require.NoError(t, os.MkdirAll(filepath.Join(srcRoot.root, "server", "world"), 0o755))
+	require.NoError(t, srcRoot.CreateServerFile(filepath.Join("world", "level.dat"), bytes.Repeat([]byte{7}, 70000)))
+
+	var stream bytes.Buffer
+	require.NoError(t, (&Archive{Filesystem: src}).Stream(context.Background(), &stream))
+	want := sha256.Sum256(stream.Bytes())
+
+	dst, dstRoot := NewFs()
+	t.Cleanup(func() { _ = os.RemoveAll(dstRoot.root) })
+	h := sha256.New()
+	// Over the network the archive arrives in small reads; one byte at a time is the
+	// worst case for what the extractor has buffered when the tar stream ends.
+	require.NoError(t, dst.ExtractTransfer(context.Background(), io.TeeReader(iotest.OneByteReader(&stream), h)))
+
+	require.Equal(t, hex.EncodeToString(want[:]), hex.EncodeToString(h.Sum(nil)), "hash of the bytes extraction read")
+	b, err := os.ReadFile(filepath.Join(dstRoot.root, "server", "world", "level.dat"))
+	require.NoError(t, err)
+	require.Len(t, b, 70000)
 }

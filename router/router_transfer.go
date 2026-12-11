@@ -149,6 +149,7 @@ func postTransfers(c *gin.Context) {
 		hasArchive       bool
 		hasChecksum      bool
 		checksumVerified bool
+		archiveBytes     int64
 	)
 out:
 	for {
@@ -175,7 +176,7 @@ out:
 					return
 				}
 
-				tee := io.TeeReader(p, h)
+				tee := io.TeeReader(&countingReader{r: p, n: &archiveBytes}, h)
 				if err := trnsfr.Server.Filesystem().ExtractTransfer(ctx, tee); err != nil {
 					middleware.CaptureAndAbort(c, err)
 					return
@@ -213,7 +214,7 @@ out:
 				}).Debug("checksums")
 
 				if !bytes.Equal(expected[:n], actual) {
-					middleware.CaptureAndAbort(c, errors.New("checksums don't match"))
+					middleware.CaptureAndAbort(c, fmt.Errorf("checksums don't match: the source sent %s, the %d bytes received hash to %s", hex.EncodeToString(expected[:n]), archiveBytes, hex.EncodeToString(actual)))
 					return
 				}
 
@@ -299,4 +300,16 @@ func deleteTransfer(c *gin.Context) {
 	trnsfr.Cancel()
 
 	c.Status(http.StatusAccepted)
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n *int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	*c.n += int64(n)
+	return n, err
 }
