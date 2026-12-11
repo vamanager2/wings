@@ -18,3 +18,7 @@ func RunDirectory() string { return "/run/vamanager2" }
 // NativeProcesses reports whether servers run as plain processes (the native
 // Windows node) instead of in Docker containers.
 func NativeProcesses() bool { return false }
+
+// normalizePlatformPaths fixes paths a configuration file brought from another
+// platform. Linux paths are what the file is written with.
+func normalizePlatformPaths(*Configuration) {}

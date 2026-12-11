@@ -5,6 +5,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // windowsBase is %ProgramData%\VAManager2, where a Windows node keeps
@@ -63,3 +64,30 @@ func NativeProcesses() bool { return true }
 
 // BaseDirectory is %ProgramData%\VAManager2.
 func BaseDirectory() string { return windowsBase() }
+
+// normalizePlatformPaths replaces Linux paths in a configuration file (one written
+// by the Panel with its Linux defaults, or brought over from a node that ran in WSL)
+// with this node's Windows paths, and turns off the container-only options again.
+func normalizePlatformPaths(c *Configuration) {
+	var d Configuration
+	applyPlatformDefaults(&d)
+	for _, f := range []struct{ v, def *string }{
+		{&c.System.RootDirectory, &d.System.RootDirectory},
+		{&c.System.LogDirectory, &d.System.LogDirectory},
+		{&c.System.Data, &d.System.Data},
+		{&c.System.ArchiveDirectory, &d.System.ArchiveDirectory},
+		{&c.System.BackupDirectory, &d.System.BackupDirectory},
+		{&c.System.TmpDirectory, &d.System.TmpDirectory},
+		{&c.System.Passwd.Directory, &d.System.Passwd.Directory},
+		{&c.System.MachineID.Directory, &d.System.MachineID.Directory},
+		{&c.Relay.PlayitCLI, &d.Relay.PlayitCLI},
+		{&c.Relay.Playitd, &d.Relay.Playitd},
+		{&c.Relay.Pangolin, &d.Relay.Pangolin},
+	} {
+		if *f.v == "" || strings.HasPrefix(*f.v, "/") {
+			*f.v = *f.def
+		}
+	}
+	c.System.Passwd.Enable = false
+	c.System.MachineID.Enable = false
+}
