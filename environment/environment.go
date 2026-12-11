@@ -13,6 +13,10 @@ const (
 	DockerImagePullStarted   = "docker image pull started"
 	DockerImagePullStatus    = "docker image pull status"
 	DockerImagePullCompleted = "docker image pull completed"
+	// RuntimeMessageEvent carries a message for the console from an
+	// environment that is preparing to start, such as a native node
+	// downloading a Java runtime.
+	RuntimeMessageEvent = "runtime message"
 )
 
 const (
