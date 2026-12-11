@@ -124,6 +124,10 @@ func (s *Server) StartEventListeners() {
 						s.PublishConsoleOutputFromDaemon("Pulling Docker container image, this could take a few minutes to complete...")
 					case environment.DockerImagePullCompleted:
 						s.PublishConsoleOutputFromDaemon("Finished pulling Docker container image")
+					case environment.RuntimeMessageEvent:
+						if msg, ok := e.Data.(string); ok {
+							s.PublishConsoleOutputFromDaemon(msg)
+						}
 					default:
 					}
 				}(v, limit)
