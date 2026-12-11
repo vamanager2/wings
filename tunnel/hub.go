@@ -27,6 +27,7 @@ type KeyResolver interface {
 type NodeInfo struct {
 	UUID        string    `json:"uuid"`
 	Version     string    `json:"version"`
+	OS          string    `json:"os,omitempty"` // linux | windows-wsl2 | windows
 	RemoteAddr  string    `json:"remote_addr"`
 	ConnectedAt time.Time `json:"connected_at"`
 }
@@ -137,7 +138,7 @@ func (h *Hub) authenticate(ctx context.Context, ws *websocket.Conn) (NodeInfo, e
 	if err := ws.WriteJSON(message{Type: "ok"}); err != nil {
 		return NodeInfo{}, err
 	}
-	return NodeInfo{UUID: auth.Node, Version: auth.Version}, nil
+	return NodeInfo{UUID: auth.Node, Version: auth.Version, OS: auth.OS}, nil
 }
 
 // register stores the session, replacing (and closing) an older one for the same node.

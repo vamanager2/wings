@@ -68,7 +68,7 @@ func newHarness(t *testing.T, pub ed25519.PublicKey) *harness {
 // startNode runs a tunnel client serving a tiny HTTP API, like vamanager2-node does.
 func startNode(t *testing.T, url string, key ed25519.PrivateKey) (*Client, chan error, context.CancelFunc) {
 	t.Helper()
-	c := &Client{URL: url, NodeUUID: testNode, Key: key, Version: "test", MinBackoff: 20 * time.Millisecond, MaxBackoff: 100 * time.Millisecond}
+	c := &Client{URL: url, NodeUUID: testNode, Key: key, Version: "test", OS: "windows", MinBackoff: 20 * time.Millisecond, MaxBackoff: 100 * time.Millisecond}
 	api := http.NewServeMux()
 	api.HandleFunc("/api/system", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "hello from node") })
 	srv := &http.Server{Handler: api}
@@ -124,7 +124,7 @@ func TestHTTPOverTunnel(t *testing.T) {
 	if err != nil || body != "hello from node" {
 		t.Fatalf("got %q, %v", body, err)
 	}
-	if got := h.hub.Connected(); len(got) != 1 || got[0].Version != "test" {
+	if got := h.hub.Connected(); len(got) != 1 || got[0].Version != "test" || got[0].OS != "windows" {
 		t.Fatalf("unexpected connected list %+v", got)
 	}
 }

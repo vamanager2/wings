@@ -35,6 +35,7 @@ type Client struct {
 	NodeUUID string
 	Key      ed25519.PrivateKey
 	Version  string
+	OS       string // reported to the Panel: linux | windows-wsl2 | windows
 
 	// Optional.
 	Dialer     *websocket.Dialer
@@ -180,6 +181,7 @@ func (c *Client) handshake(ws *websocket.Conn) error {
 		Type:      "auth",
 		Node:      c.NodeUUID,
 		Version:   c.Version,
+		OS:        c.OS,
 		Signature: base64.StdEncoding.EncodeToString(sig),
 	}); err != nil {
 		return fmt.Errorf("tunnel: send auth: %w", err)

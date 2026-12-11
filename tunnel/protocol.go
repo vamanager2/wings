@@ -4,7 +4,7 @@
 // The handshake is a signed challenge:
 //
 //	gateway -> node   {"type":"challenge","nonce":"<base64 32 bytes>"}
-//	node    -> gateway {"type":"auth","node":"<uuid>","version":"..","signature":"<base64 ed25519 sig>"}
+//	node    -> gateway {"type":"auth","node":"<uuid>","version":"..","os":"linux","signature":"<base64 ed25519 sig>"}
 //	gateway -> node   {"type":"ok"}                      or {"type":"error","code":"revoked"|"unknown_node"|"bad_signature"}
 //
 // The signature covers SignedChallenge(nonce, uuid). After "ok" both sides switch the
@@ -59,6 +59,7 @@ type message struct {
 	Nonce     string `json:"nonce,omitempty"`
 	Node      string `json:"node,omitempty"`
 	Version   string `json:"version,omitempty"`
+	OS        string `json:"os,omitempty"`
 	Signature string `json:"signature,omitempty"`
 	Code      string `json:"code,omitempty"`
 }
