@@ -84,6 +84,7 @@ func newTransferHarness(t *testing.T, panel *transferTestPanel) *transferHarness
 	require.NoError(t, err)
 	cfg.AuthenticationToken = "test-token"
 	cfg.System.Data = filepath.Join(root, "volumes")
+	cfg.System.ArchiveDirectory = filepath.Join(root, "archives")
 	cfg.System.MachineID.Enable = false
 	config.Set(cfg)
 
