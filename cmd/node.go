@@ -112,6 +112,7 @@ func startTunnel(ctx context.Context, onFatal func(error)) (*tunnel.Listener, er
 		NodeUUID: c.Uuid,
 		Key:      key,
 		Version:  system.Version,
+		OS:       pairing.DetectSystem(system.Version, config.Edition, config.Get().System.Data).OS,
 		OnState: func(s tunnel.State, err error) {
 			switch s {
 			case tunnel.StateConnected:
