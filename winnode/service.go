@@ -111,7 +111,7 @@ func (s *Service) update(f func(*State)) {
 // scripts and the installer).
 func (s *Service) writeFiles(st State) {
 	if b, err := json.MarshalIndent(st, "", "  "); err == nil {
-		_ = writeFileAtomic(s.Paths.Status(), append(b, '\n'), 0o644)
+		_ = writeStatusFile(s.Paths.Status(), append(b, '\n'), 0o644)
 	}
 	code := ""
 	if st.Node != nil && st.Node.Phase == "pairing" {
@@ -120,7 +120,7 @@ func (s *Service) writeFiles(st State) {
 	if code == "" {
 		_ = os.Remove(s.Paths.Pairing())
 	} else {
-		_ = writeFileAtomic(s.Paths.Pairing(), []byte(code+"\r\n"), 0o644)
+		_ = writeStatusFile(s.Paths.Pairing(), []byte(code+"\r\n"), 0o644)
 	}
 }
 

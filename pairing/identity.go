@@ -55,6 +55,12 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		tmp.Close()
 		return err
 	}
+	// Without the flush, a power cut right after the rename can leave the file full of
+	// zeros (seen on NTFS): the rename reaches the disk before the data does.
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
