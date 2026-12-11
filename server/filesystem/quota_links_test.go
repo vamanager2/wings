@@ -1,3 +1,9 @@
+//go:build !windows
+
+// Hard links are only de-duplicated on Linux, where the inode and link count
+// come with every stat. On Windows each name is counted, so usage can only be
+// over-estimated; the node never creates hard links itself.
+
 package filesystem
 
 import (
