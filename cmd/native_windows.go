@@ -23,7 +23,8 @@ import (
 
 // lockdownVersion is written to the base directory once its permissions are
 // set, so that they are not re-applied to every file on each start.
-const lockdownVersion = "1"
+// Version 2 lets the servers' accounts list the directories above their own.
+const lockdownVersion = "2"
 
 // setupNativeNode prepares a native Windows node, where every server runs as
 // a process under its own hidden local account. The node's directory is
@@ -42,6 +43,12 @@ func setupNativeNode() {
 		}
 		if err := native.AllowUsersRead(runtimesDir); err != nil {
 			log.WithField("error", err).Fatal("failed to allow servers to read the Java runtimes")
+		}
+		// The directories above each server's files, home and Java runtime.
+		for _, d := range []string{base, cfg.System.RootDirectory, filepath.Join(cfg.System.RootDirectory, "homes"), cfg.System.Data} {
+			if err := native.AllowUsersList(d); err != nil {
+				log.WithField("error", err).WithField("directory", d).Fatal("failed to let servers find their files")
+			}
 		}
 		if err := os.WriteFile(marker, []byte(lockdownVersion), 0o600); err != nil {
 			log.WithField("error", err).Warn("failed to record the node directory's permissions")
