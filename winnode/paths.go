@@ -103,12 +103,36 @@ func (p Paths) SaveConfig(c Config) error {
 	return writeFileAtomic(p.Config(), append(b, '\n'), 0o644)
 }
 
+// writeFileAtomic replaces path with data. The data is flushed to disk before the rename:
+// without that, a power cut can leave a zero-filled file (seen on NTFS).
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	return replaceFile(path, data, mode, true)
+}
+
+// writeStatusFile is writeFileAtomic without the flush, for the files the service rewrites
+// every few seconds: one lost to a power cut is simply written again.
+func writeStatusFile(path string, data []byte, mode os.FileMode) error {
+	return replaceFile(path, data, mode, false)
+}
+
+func replaceFile(path string, data []byte, mode os.FileMode, flush bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil && flush {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, path)
