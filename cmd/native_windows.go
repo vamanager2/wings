@@ -15,7 +15,6 @@ import (
 
 	"github.com/pterodactyl/wings/config"
 	"github.com/pterodactyl/wings/environment/native"
-	"github.com/pterodactyl/wings/relay"
 	"github.com/pterodactyl/wings/runtimes"
 	"github.com/pterodactyl/wings/server"
 	"github.com/pterodactyl/wings/system"
@@ -114,9 +113,10 @@ func stopOnStdinClose(ctx context.Context) (context.Context, context.CancelFunc)
 }
 
 // syncNativeFirewall keeps Windows Firewall rules in line with the game ports
-// of the node's servers while players connect directly. With a relay the
-// ports stay closed: the relay agent connects out. The rules are tracked in
-// the same file the WSL-based node used, so its rules are taken over.
+// of the node's servers. They are open whatever the relay, so players on the
+// local network (or with a forwarded port) can always join directly. The rules
+// are tracked in the same file the WSL-based node used, so its rules are taken
+// over.
 func syncNativeFirewall(ctx context.Context, manager *server.Manager) {
 	paths, err := winnode.DefaultPaths()
 	if err != nil {
@@ -126,10 +126,7 @@ func syncNativeFirewall(ctx context.Context, manager *server.Manager) {
 	n := &winnode.NetSync{Cmd: winnode.ExecCommander{}, Netsh: winnode.NetshExe(), State: paths.Network()}
 	last := "-"
 	apply := func() {
-		var ports []winnode.Port
-		if relayManager == nil || relayManager.Status().Provider == relay.ProviderDirect {
-			ports = gamePorts(manager)
-		}
+		ports := gamePorts(manager)
 		key := fmt.Sprint(ports)
 		if key == last {
 			return
