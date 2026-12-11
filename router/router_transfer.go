@@ -25,97 +25,113 @@ import (
 	"github.com/pterodactyl/wings/server/transfer"
 )
 
-// postTransfers .
-func postTransfers(c *gin.Context) {
+// transferTokenSubject checks the transfer JWT in the Authorization header and returns
+// the server it is for, or aborts the request.
+func transferTokenSubject(c *gin.Context) (uuid.UUID, bool) {
 	auth := strings.SplitN(c.GetHeader("Authorization"), " ", 2)
 	if len(auth) != 2 || auth[0] != "Bearer" {
 		c.Header("WWW-Authenticate", "Bearer")
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 			"error": "The required authorization headers were not present in the request.",
 		})
-		return
+		return uuid.UUID{}, false
 	}
 
 	token := tokens.TransferPayload{}
 	if err := tokens.ParseToken([]byte(auth[1]), &token); err != nil {
 		middleware.CaptureAndAbort(c, err)
-		return
+		return uuid.UUID{}, false
 	}
 
 	if !token.HasScope(tokens.ServerTransfer) || token.Denylisted() {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Forbidden."})
-		return
+		return uuid.UUID{}, false
 	}
-	middleware.ClearDeadlines(c)
 
-	manager := middleware.ExtractManager(c)
 	u, err := uuid.Parse(token.Subject)
 	if err != nil {
 		middleware.CaptureAndAbort(c, err)
-		return
+		return uuid.UUID{}, false
 	}
+	return u, true
+}
 
-	// Get or create a new transfer instance for this server.
-	var (
-		ctx    context.Context
-		cancel context.CancelFunc
-	)
+// beginIncomingTransfer sets up the server that is being received, or aborts the
+// request. parent bounds the transfer: the request for a transfer sent in one request,
+// the session for one sent in chunks.
+func beginIncomingTransfer(c *gin.Context, manager *server.Manager, u uuid.UUID, parent context.Context) (*transfer.Transfer, bool) {
 	// Only one request can send the server at a time.
 	if transfer.Incoming().Get(u.String()) != nil {
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
 			"error": "A transfer is already in progress for this server.",
 		})
+		return nil, false
+	}
+
+	// A server that already exists on this instance cannot be transferred to it.
+	if _, ok := manager.Get(u.String()); ok {
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"error": "A server with this identifier already exists on this instance.",
+		})
+		return nil, false
+	}
+
+	trnsfr := transfer.New(parent, nil)
+
+	ctx, cancel := context.WithCancel(trnsfr.Context())
+	defer cancel()
+
+	i, err := installer.New(ctx, manager, installer.ServerDetails{
+		UUID:              u.String(),
+		StartOnCompletion: false,
+	})
+	if err != nil {
+		if err := manager.Client().SetTransferStatus(context.Background(), u.String(), false); err != nil {
+			log.WithField("server", u.String()).WithField("status", false).WithError(err).Error("failed to set transfer status")
+		}
+		middleware.CaptureAndAbort(c, err)
+		return nil, false
+	}
+
+	i.Server().SetTransferring(true)
+	if !manager.AddIfMissing(i.Server()) {
+		i.Server().CleanupForDestroy()
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"error": "A server with this identifier already exists on this instance.",
+		})
+		return nil, false
+	}
+
+	// We add the transfer to the list of transfers once we have a server instance to use.
+	trnsfr.Server = i.Server()
+	if !transfer.Incoming().Add(trnsfr) {
+		manager.Remove(func(match *server.Server) bool { return match == i.Server() })
+		i.Server().CleanupForDestroy()
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"error": "A transfer is already in progress for this server.",
+		})
+		return nil, false
+	}
+	return trnsfr, true
+}
+
+// postTransfers receives a server sent in one request. Nodes that support it send
+// servers in chunks instead (router_transfer_sessions.go).
+func postTransfers(c *gin.Context) {
+	u, ok := transferTokenSubject(c)
+	if !ok {
 		return
 	}
+	middleware.ClearDeadlines(c)
 
-	var trnsfr *transfer.Transfer
-	{
-		// A server that already exists on this instance cannot be transferred to it.
-		if _, ok := manager.Get(u.String()); ok {
-			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
-				"error": "A server with this identifier already exists on this instance.",
-			})
-			return
-		}
-
-		// TODO: should this use the request context?
-		trnsfr = transfer.New(c, nil)
-
-		ctx, cancel = context.WithCancel(trnsfr.Context())
-		defer cancel()
-
-		i, err := installer.New(ctx, manager, installer.ServerDetails{
-			UUID:              u.String(),
-			StartOnCompletion: false,
-		})
-		if err != nil {
-			if err := manager.Client().SetTransferStatus(context.Background(), u.String(), false); err != nil {
-				log.WithField("server", u.String()).WithField("status", false).WithError(err).Error("failed to set transfer status")
-			}
-			middleware.CaptureAndAbort(c, err)
-			return
-		}
-
-		i.Server().SetTransferring(true)
-		if !manager.AddIfMissing(i.Server()) {
-			i.Server().CleanupForDestroy()
-			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
-				"error": "A server with this identifier already exists on this instance.",
-			})
-			return
-		}
-
-		// We add the transfer to the list of transfers once we have a server instance to use.
-		trnsfr.Server = i.Server()
-		if !transfer.Incoming().Add(trnsfr) {
-			manager.Remove(func(match *server.Server) bool { return match == i.Server() })
-			i.Server().CleanupForDestroy()
-			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
-				"error": "A transfer is already in progress for this server.",
-			})
-			return
-		}
+	manager := middleware.ExtractManager(c)
+	// TODO: should this use the request context?
+	trnsfr, ok := beginIncomingTransfer(c, manager, u, c)
+	if !ok {
+		return
 	}
+	ctx, cancel := context.WithCancel(trnsfr.Context())
+	defer cancel()
 
 	// Any errors past this point (until the transfer is complete) will abort
 	// the transfer.

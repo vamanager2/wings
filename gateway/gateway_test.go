@@ -84,12 +84,15 @@ func nodeAPI(t *testing.T, seen chan<- *http.Request) http.Handler {
 		}
 		_, _ = io.WriteString(w, `{"version":"test"}`)
 	})
-	mux.HandleFunc("/api/transfers", func(w http.ResponseWriter, r *http.Request) {
+	transfers := func(w http.ResponseWriter, r *http.Request) {
 		if seen != nil {
 			seen <- r.Clone(context.Background())
 		}
 		w.WriteHeader(http.StatusAccepted)
-	})
+	}
+	mux.HandleFunc("/api/transfers", transfers)
+	mux.HandleFunc("/api/transfers/session", transfers)
+	mux.HandleFunc("/api/transfers/session/", transfers)
 	mux.HandleFunc("/download/file", func(w http.ResponseWriter, r *http.Request) {
 		if seen != nil {
 			seen <- r.Clone(context.Background())
@@ -250,6 +253,9 @@ func TestPublicProxyPassesTransferToken(t *testing.T) {
 	for _, tc := range []struct{ path, auth, want string }{
 		{"/api/transfers", jwt, jwt},
 		{"/api/transfers", "Bearer ptlc_user-api-key", ""},
+		{"/api/transfers/session", jwt, jwt},
+		{"/api/transfers/session/" + strings.Repeat("a", 43), jwt, ""},
+		{"/api/transfers/session/" + strings.Repeat("a", 43) + "/complete", jwt, ""},
 		{"/download/file", jwt, ""},
 	} {
 		resp, _ := do(t, "POST", e.server.URL+"/api/node-proxy/"+nodeID+tc.path, map[string]string{
@@ -394,6 +400,9 @@ func TestPublicPathAllowlist(t *testing.T) {
 		"/api/servers/9a1f2c4e-0000-4000-8000-000000000001/ws",
 		"/download/backup", "/download/file", "/upload/file", "/api/transfers",
 		"/upload/session", "/upload/session/" + strings.Repeat("a", 43),
+		"/api/transfers/session", "/api/transfers/session/" + strings.Repeat("a", 43),
+		"/api/transfers/session/" + strings.Repeat("a", 43) + "/complete",
+		"/api/transfers/session/" + strings.Repeat("a", 43) + "/abort",
 	}
 	for _, p := range allowed {
 		if !isPublicPath(p) {
@@ -403,6 +412,8 @@ func TestPublicPathAllowlist(t *testing.T) {
 	denied := []string{
 		"/api/system", "/api/servers", "/api/servers/9a1f2c4e-0000-4000-8000-000000000001/power",
 		"/upload/session/short", "/upload/session/" + strings.Repeat("a", 43) + "/x", "/api/update",
+		"/api/transfers/session/short", "/api/transfers/session/" + strings.Repeat("a", 43) + "/x",
+		"/api/transfers/abc",
 	}
 	for _, p := range denied {
 		if isPublicPath(p) {
