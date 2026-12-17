@@ -11,6 +11,7 @@
 ; works on every edition of Windows 10 and 11, Home included.
 ;
 ; Command line: /VERYSILENT [/PANEL=https://panel.example.com]   (self-hosted)
+; Updates from the Panel add /UPDATE=1 (the service runs Setup; see internal/nodeupdate).
 ; The pairing code is then in %ProgramData%\VAManager2\pairing.txt.
 
 #ifndef Edition
@@ -356,7 +357,10 @@ begin
       'What went wrong is in ' + ExpandConstant('{commonappdata}') + '\VAManager2\logs\setup.log. Run Setup again to retry.', mbError, MB_OK, IDOK);
     exit;
   end;
-  ExecAsOriginalUser(ExpandConstant('{app}\{#TrayExe}'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  { An update from the Panel runs as SYSTEM, where the tray icon would be invisible: the
+    new service starts it in the signed-in user's session instead. }
+  if ExpandConstant('{param:UPDATE|0}') <> '1' then
+    ExecAsOriginalUser(ExpandConstant('{app}\{#TrayExe}'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
   if WizardSilent then
     exit; { the pairing code goes to %ProgramData%\VAManager2\pairing.txt }
 

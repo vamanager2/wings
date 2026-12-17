@@ -22,12 +22,14 @@ const (
 
 // State is what service-status.json, the status page and the tray app show.
 type State struct {
-	Phase     string      `json:"phase"`
-	Message   string      `json:"message,omitempty"`
-	Edition   string      `json:"edition"`
-	Node      *NodeStatus `json:"node,omitempty"`
-	Warnings  []string    `json:"warnings,omitempty"`
-	UpdatedAt time.Time   `json:"updated_at"`
+	Phase    string      `json:"phase"`
+	Message  string      `json:"message,omitempty"`
+	Edition  string      `json:"edition"`
+	Node     *NodeStatus `json:"node,omitempty"`
+	Warnings []string    `json:"warnings,omitempty"`
+	// LastUpdate is the last update from the Panel, if any.
+	LastUpdate *UpdateInfo `json:"last_update,omitempty"`
+	UpdatedAt  time.Time   `json:"updated_at"`
 }
 
 // Online reports whether the node is connected to its Panel.
@@ -49,7 +51,9 @@ type Service struct {
 	// if missing, and finishes cleanups the installer could not. Like the agents, it
 	// is retried hourly while it fails.
 	Upkeep func(ctx context.Context) error
-	Logf   func(string, ...any)
+	// Updates installs updates the node downloaded from the Panel; nil turns them off.
+	Updates *Updates
+	Logf    func(string, ...any)
 
 	PollInterval time.Duration
 	// RestartDelay is the pause before the node is started again after it exited; it
@@ -64,6 +68,8 @@ type Service struct {
 	paused  bool // uninstalling
 	running *running
 	exitMsg string // why the node is not running, for the status page
+	// installing is when the service started an update's installer.
+	installing time.Time
 }
 
 // running is the current node process.
@@ -87,6 +93,9 @@ func (s *Service) defaults() {
 	}
 	if s.StopTimeout == 0 {
 		s.StopTimeout = 100 * time.Second
+	}
+	if s.Updates != nil && s.Updates.GiveUp == 0 {
+		s.Updates.GiveUp = 10 * time.Minute
 	}
 }
 
@@ -153,6 +162,7 @@ func (s *Service) Run(ctx context.Context) {
 		s.update(func(st *State) { st.Phase, st.Message = PhaseError, err.Error() })
 		sleepCtx(ctx, s.MaxRestartDelay)
 	}
+	s.finishUpdate()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -171,6 +181,7 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		if !s.isPaused() {
 			s.poll(ctx)
+			s.checkUpdate()
 		}
 		select {
 		case <-ctx.Done():

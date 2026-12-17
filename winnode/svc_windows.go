@@ -25,15 +25,22 @@ func NewWindowsService(logf func(string, ...any)) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	updates := windowsUpdates(cfg, logf)
+	updateDir := ""
+	if updates != nil {
+		updateDir = p.Updates()
+	}
 	return &Service{
 		Paths:  p,
 		Config: cfg,
 		Node: &Node{
-			Cmd:    ExecCommander{},
-			Exe:    filepath.Join(cfg.InstallDir, NodeExe),
-			Config: p.NodeConfig(),
-			Launch: StartProcess,
+			Cmd:       ExecCommander{},
+			Exe:       filepath.Join(cfg.InstallDir, NodeExe),
+			Config:    p.NodeConfig(),
+			Launch:    StartProcess,
+			UpdateDir: updateDir,
 		},
+		Updates:   updates,
 		Net:       &NetSync{Cmd: ExecCommander{}, Netsh: NetshExe(), State: p.Network()},
 		Agents:    WindowsAgents,
 		AgentsDir: AgentsDir(cfg.InstallDir),
