@@ -167,6 +167,7 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 		log.WithField("error", err).Fatal("failed to load server configurations")
 		return
 	}
+	setupNodeUpdates(manager)
 
 	if !config.NativeProcesses() {
 		if err := environment.ConfigureDocker(cmd.Context()); err != nil {

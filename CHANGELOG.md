@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.1.1
+### Added
+* Windows nodes update from the Panel. The Panel sends a release signed with the VAManager release key; the node
+  checks the signature, downloads the installer for its edition from the Panel, checks its size and SHA-256, warns
+  Minecraft players in chat and hands it to the service, which checks it again and runs it silently. The servers that
+  were running stop cleanly and start again on the new version. A node from before this needs the installer once.
+* `vamanager2-release keygen` and `sign` make the release key and signed manifests (`release.json`).
+
+### Fixed
+* A native server already running outside the node (a copy started by hand from its folder) is no longer started a
+  second time: the start is refused with the process that holds the world, instead of Minecraft failing on
+  `session.lock`.
+
 ## v2.1.0
 ### Changed
 * Windows node runs natively: game servers are plain Windows processes, each under its own hidden account and job

@@ -304,6 +304,10 @@ func (e *Environment) Start(ctx context.Context) error {
 	if err := e.OnBeforeStart(ctx); err != nil {
 		return err
 	}
+	if err := e.checkWorldFree(); err != nil {
+		e.message(err.Error())
+		return errors.WrapIf(err, "environment/native: cannot start the server")
+	}
 	path, args, err := e.command(ctx)
 	if err != nil {
 		e.message(err.Error())
