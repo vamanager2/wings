@@ -86,6 +86,8 @@ func Configure(m *wserver.Manager, client remote.Client) *gin.Engine {
 	// These routes use signed URLs to validate access to the resource being requested.
 	router.GET("/download/backup", getDownloadBackup)
 	router.GET("/download/file", getDownloadFile)
+	// SFTP through the gateway: a token the Panel signed after checking the user's credentials.
+	router.GET("/api/servers/:server/sftp", middleware.ServerExists(), getServerSftp)
 	router.POST("/upload/file", postServerUploadFiles)
 	// Chunked uploads for clients behind proxies that limit request bodies (Cloudflare).
 	router.POST("/upload/session", postUploadSession)
