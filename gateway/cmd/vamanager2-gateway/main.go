@@ -9,6 +9,9 @@
 //	GATEWAY_HEARTBEAT     heartbeat interval to the Panel (default 60s)
 //	GATEWAY_TRUSTED_PROXIES comma-separated IPs/CIDRs whose CF-Connecting-IP / X-Forwarded-For
 //	                      headers are believed (default: loopback and private ranges)
+//	GATEWAY_SFTP_LISTEN   SFTP for the servers on tunnel nodes, e.g. :2022 (default off)
+//	GATEWAY_SFTP_HOST_KEY its host key, made on first start (default /data/sftp_host_ed25519)
+//	GATEWAY_SFTP_PROXY_PROTOCOL=1  expect a PROXY protocol header from a relay such as playit
 package main
 
 import (
@@ -22,6 +25,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/pterodactyl/wings/gateway"
 	"github.com/pterodactyl/wings/system"
@@ -70,6 +75,31 @@ func main() {
 		gw.Shutdown(sctx)
 		_ = srv.Shutdown(sctx)
 	}()
+
+	if addr := os.Getenv("GATEWAY_SFTP_LISTEN"); addr != "" {
+		key, err := gateway.LoadOrCreateHostKey(env("GATEWAY_SFTP_HOST_KEY", "/data/sftp_host_ed25519"))
+		if err != nil {
+			log.Fatalf("GATEWAY_SFTP_HOST_KEY: %v", err)
+		}
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			log.Fatalf("GATEWAY_SFTP_LISTEN: %v", err)
+		}
+		sftpSrv := &gateway.SFTPServer{
+			Nodes: gw.Hub, Auth: panel, HostKey: key, Logf: log.Printf,
+			ProxyProtocol: os.Getenv("GATEWAY_SFTP_PROXY_PROTOCOL") == "1",
+		}
+		go func() {
+			<-ctx.Done()
+			_ = l.Close()
+		}()
+		go func() {
+			if err := sftpSrv.Serve(l); err != nil {
+				log.Fatalf("sftp: %v", err)
+			}
+		}()
+		log.Printf("sftp listening on %s (host key %s)", addr, ssh.FingerprintSHA256(key.PublicKey()))
+	}
 
 	log.Printf("vamanager2-gateway %s listening on %s", system.Version, srv.Addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

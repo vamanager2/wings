@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.1.2
+### Added
+* SFTP for nodes connected by tunnel. `vamanager2-gateway` serves SFTP for every node at one address
+  (`GATEWAY_SFTP_LISTEN`); the node serves each session through its tunnel after checking the one-time token the
+  Panel signed for it, with the same file permissions and egg file denylist as its own SFTP server.
+* The gateway can read a PROXY protocol header (`GATEWAY_SFTP_PROXY_PROTOCOL=1`), for relays such as playit, so
+  logins are throttled per client address.
+
 ## v2.1.1
 ### Added
 * Windows nodes update from the Panel. The Panel sends a release signed with the VAManager release key; the node

@@ -109,21 +109,20 @@ func NewHandler(sc *ssh.ServerConn, srv *server.Server) (*Handler, error) {
 	if !ok {
 		return nil, errors.New("sftp: mismatched node and Panel versions — update the VAManager 2.0 Panel.")
 	}
+	return NewUserHandler(srv, uuid, sc.RemoteAddr().String(), strings.Split(sc.Permissions.Extensions["permissions"], ",")), nil
+}
 
-	events := eventHandler{
-		ip:     sc.RemoteAddr().String(),
-		user:   uuid,
-		server: srv.ID(),
-	}
-
+// NewUserHandler returns a handler for a user the Panel already authenticated, with
+// the permissions it gave them on the server (sessions through the gateway).
+func NewUserHandler(srv *server.Server, user, ip string, permissions []string) *Handler {
 	return &Handler{
-		permissions: strings.Split(sc.Permissions.Extensions["permissions"], ","),
+		permissions: permissions,
 		server:      srv,
 		fs:          srv.Filesystem(),
-		events:      &events,
+		events:      &eventHandler{ip: ip, user: user, server: srv.ID()},
 		ro:          config.Get().System.Sftp.ReadOnly,
-		logger:      log.WithFields(log.Fields{"subsystem": "sftp", "user": uuid, "ip": sc.RemoteAddr()}),
-	}, nil
+		logger:      log.WithFields(log.Fields{"subsystem": "sftp", "user": user, "ip": ip}),
+	}
 }
 
 // Handlers returns the sftp.Handlers for this struct.

@@ -12,10 +12,13 @@ RUN CGO_ENABLED=0 go build \
     -ldflags="-s -w -X github.com/pterodactyl/wings/system.Version=$VERSION" \
     -trimpath \
     -o vamanager2-gateway \
-    ./gateway/cmd/vamanager2-gateway
+    ./gateway/cmd/vamanager2-gateway \
+    && mkdir -p /out/data
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=builder /app/vamanager2-gateway /usr/bin/vamanager2-gateway
+# /data holds the SFTP host key; a volume mounted there starts with this owner.
+COPY --from=builder --chown=65532:65532 /out/data /data
 USER nonroot
-EXPOSE 8081
+EXPOSE 8081 2022
 ENTRYPOINT ["/usr/bin/vamanager2-gateway"]
