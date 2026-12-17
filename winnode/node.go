@@ -61,15 +61,22 @@ type Node struct {
 	Exe    string
 	Config string // config.yml
 	Launch Launcher
+	// UpdateDir is where the node leaves updates from the Panel for the service; empty
+	// turns updates off.
+	UpdateDir string
 }
 
 // Spec is how the service starts the node: it stops when its standard input closes,
 // as Windows has no SIGTERM to send a child process.
 func (n *Node) Spec(output io.Writer) LaunchSpec {
+	env := []string{"VAM2_STOP_ON_STDIN_EOF=1"}
+	if n.UpdateDir != "" {
+		env = append(env, "VAM2_UPDATE_DIR="+n.UpdateDir)
+	}
 	return LaunchSpec{
 		Exe:    n.Exe,
 		Args:   []string{"--config", n.Config},
-		Env:    []string{"VAM2_STOP_ON_STDIN_EOF=1"},
+		Env:    env,
 		Output: output,
 	}
 }
