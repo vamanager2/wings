@@ -17,6 +17,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if path := os.Getenv("NATIVE_TEST_HOLD_LOCK"); path != "" {
+		holdLock(path)
+		return
+	}
 	c, err := config.NewAtPath("")
 	if err != nil {
 		panic(err)
