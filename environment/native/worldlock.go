@@ -5,12 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // LockHolder is a process that has a server's world open.
 type LockHolder struct {
 	PID  int
 	Name string // the program, such as java.exe; empty if unknown
+	// Started is when the process started; zero if unknown.
+	Started time.Time
 }
 
 func (h LockHolder) String() string {

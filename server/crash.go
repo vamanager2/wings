@@ -57,6 +57,12 @@ func (s *Server) handleServerCrash() error {
 		return nil
 	}
 
+	// Whoever started the server in a terminal starts it again, or doesn't.
+	if s.StartedOutside() {
+		s.PublishConsoleOutputFromDaemon("The server ended. It was started outside VAManager, so VAManager does not start it again.")
+		return nil
+	}
+
 	exitCode, oomKilled, err := s.Environment.ExitState()
 	if err != nil {
 		return errors.Wrap(err, "failed to get exit state for server process")

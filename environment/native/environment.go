@@ -61,6 +61,12 @@ type Options struct {
 	// (0 if unknown). The server gets at least that, even if the egg's image
 	// names an older Java.
 	MinJava func() int
+	// Started reports whether a console line says that the server has started. It is
+	// used for a server that was started outside the node; nil means unknown.
+	Started func(line []byte) bool
+	// Command runs a console command on a server that was started outside the node, over
+	// RCON. Its error is shown on the console.
+	Command func(ctx context.Context, command string) (string, error)
 	// Windows selects Windows conventions (win_args.txt, .exe). It defaults
 	// to the platform the node runs on.
 	Windows *bool
@@ -78,6 +84,16 @@ type Environment struct {
 	minJava  func() int
 	windows  bool
 
+	startedLine   func([]byte) bool
+	remoteCommand func(context.Context, string) (string, error)
+
+	// startMu is held while a process is started or taken over.
+	startMu sync.Mutex
+
+	lockMu     sync.Mutex
+	lockSeen   time.Time // session.lock's time when it was last tested
+	lockTested time.Time
+
 	mu            sync.RWMutex
 	configuration *environment.Configuration
 	meta          *Metadata
@@ -86,6 +102,8 @@ type Environment struct {
 	startedAt     time.Time
 	exitCode      int
 	oomKilled     bool
+	external      bool // proc was not started by the node
+	endLauncher   bool // the external process was stopped from here
 
 	logCallbackMx sync.Mutex
 	logCallback   func([]byte)
@@ -108,6 +126,8 @@ func New(o Options, m *Metadata, c *environment.Configuration) *Environment {
 		host:          o.Host,
 		runtimes:      o.Runtimes,
 		minJava:       o.MinJava,
+		startedLine:   o.Started,
+		remoteCommand: o.Command,
 		windows:       win,
 		configuration: c,
 		meta:          m,
@@ -177,9 +197,12 @@ func (e *Environment) running() (Process, chan struct{}) {
 	return e.proc, e.done
 }
 
+// IsRunning also finds a server that was started outside the node.
 func (e *Environment) IsRunning(context.Context) (bool, error) {
-	p, _ := e.running()
-	return p != nil, nil
+	if p, _ := e.running(); p != nil {
+		return true, nil
+	}
+	return e.State() == environment.ProcessOfflineState && e.lockChanged() && e.adoptExternal(), nil
 }
 
 // IsAttached reports whether the console of a running process is connected.
@@ -211,7 +234,7 @@ func (e *Environment) Create() error {
 func (e *Environment) OnBeforeStart(context.Context) error { return e.Create() }
 
 // Attach does nothing: the console of a native process is connected when it
-// starts, and a process cannot outlive the node.
+// starts or is taken over.
 func (e *Environment) Attach(context.Context) error { return nil }
 
 func (e *Environment) message(msg string) {
@@ -291,6 +314,11 @@ func (e *Environment) Start(ctx context.Context) error {
 		e.SetState(environment.ProcessRunningState)
 		return nil
 	}
+	if e.adoptExternal() {
+		return nil
+	}
+	e.startMu.Lock()
+	defer e.startMu.Unlock()
 
 	e.SetState(environment.ProcessStartingState)
 	ok := false
@@ -335,17 +363,24 @@ func (e *Environment) Start(ctx context.Context) error {
 		return errors.WrapIf(err, "environment/native: failed to start the server process")
 	}
 
+	e.history.Reset()
+	ok = true
+	e.run(proc, time.Now(), false)
+	go e.readOutput(proc.Output())
+	return nil
+}
+
+// run keeps track of a process until it ends.
+func (e *Environment) run(proc Process, startedAt time.Time, external bool) {
 	done := make(chan struct{})
 	e.mu.Lock()
 	e.proc = proc
 	e.done = done
-	e.startedAt = time.Now()
+	e.startedAt = startedAt
 	e.exitCode, e.oomKilled = 0, false
+	e.external, e.endLauncher = external, false
 	e.mu.Unlock()
-	e.history.Reset()
-	ok = true
 
-	go e.readOutput(proc.Output())
 	pollCtx, stopPolling := context.WithCancel(context.Background())
 	go e.pollResources(pollCtx, proc)
 	go func() {
@@ -357,11 +392,14 @@ func (e *Environment) Start(ctx context.Context) error {
 		e.mu.Lock()
 		e.proc = nil
 		e.exitCode, e.oomKilled = code, oom
+		endLauncher := e.endLauncher
 		e.mu.Unlock()
+		if x, ok := proc.(ExternalProcess); ok && endLauncher {
+			x.EndLauncher()
+		}
 		close(done)
 		e.SetState(environment.ProcessOfflineState)
 	}()
-	return nil
 }
 
 // serverEnv drops variables that only mean something inside a container.
@@ -378,14 +416,17 @@ func serverEnv(vars []string) []string {
 	return out
 }
 
+// output passes one line on to the console.
+func (e *Environment) output(line []byte) {
+	e.history.Add(string(line))
+	e.logCallbackMx.Lock()
+	cb := e.logCallback
+	e.logCallbackMx.Unlock()
+	cb(line)
+}
+
 func (e *Environment) readOutput(r io.Reader) {
-	err := system.ScanReader(r, func(line []byte) {
-		e.history.Add(string(line))
-		e.logCallbackMx.Lock()
-		cb := e.logCallback
-		e.logCallbackMx.Unlock()
-		cb(line)
-	})
+	err := system.ScanReader(r, e.output)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
 		e.log().WithField("error", err).Debug("console output ended with an error")
 	}
@@ -396,6 +437,9 @@ func (e *Environment) pollResources(ctx context.Context, proc Process) {
 	defer ticker.Stop()
 	var lastCPU time.Duration
 	last := time.Now()
+	if u, err := proc.Usage(); err == nil {
+		lastCPU = u.CPUTime // a process that was taken over has used some already
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -427,7 +471,8 @@ func (e *Environment) pollResources(ctx context.Context, proc Process) {
 
 // Stop asks the server to stop the way its egg says: by sending the stop
 // command, or otherwise by ending the process. Windows has no signals to send
-// a process, so every signal ends it.
+// a process, so every signal ends it. A server that was started outside the node is
+// only asked to stop: if it cannot be asked, nothing happens to it.
 func (e *Environment) Stop(ctx context.Context) error {
 	e.mu.RLock()
 	stop := e.meta.Stop
@@ -438,6 +483,16 @@ func (e *Environment) Stop(ctx context.Context) error {
 		e.SetState(environment.ProcessOfflineState)
 		return nil
 	}
+	if e.External() {
+		if stop.Type != remote.ProcessStopCommand || stop.Value == "" {
+			stop.Value = "stop" // only Minecraft servers are taken over
+		}
+		if err := e.sendExternal(stop.Value); err != nil {
+			return err
+		}
+		e.closeLauncherAfter()
+		return nil
+	}
 	if e.State() != environment.ProcessOfflineState {
 		e.SetState(environment.ProcessStoppingState)
 	}
@@ -445,6 +500,18 @@ func (e *Environment) Stop(ctx context.Context) error {
 		return e.SendCommand(stop.Value)
 	}
 	return e.kill()
+}
+
+// closeLauncherAfter marks an external server as stopped from here: the script that
+// started it must not start it again.
+func (e *Environment) closeLauncherAfter() {
+	e.mu.Lock()
+	e.endLauncher = e.external
+	running := e.proc != nil
+	e.mu.Unlock()
+	if running {
+		e.SetState(environment.ProcessStoppingState)
+	}
 }
 
 func (e *Environment) kill() error {
@@ -465,7 +532,7 @@ func (e *Environment) WaitForStop(ctx context.Context, duration time.Duration, t
 	defer cancel()
 
 	if err := e.Stop(tctx); err != nil {
-		if !terminate {
+		if !terminate || e.External() {
 			return err
 		}
 		e.log().WithField("error", err).Warn("failed to stop the server, ending the process")
@@ -490,6 +557,7 @@ func (e *Environment) Terminate(ctx context.Context, _ string) error {
 		e.SetState(environment.ProcessOfflineState)
 		return nil
 	}
+	e.closeLauncherAfter()
 	e.SetState(environment.ProcessStoppingState)
 	if err := e.kill(); err != nil {
 		return err
@@ -531,6 +599,9 @@ func (e *Environment) SendCommand(c string) error {
 	e.mu.RLock()
 	stop := e.meta.Stop
 	e.mu.RUnlock()
+	if e.External() {
+		return e.sendExternal(c)
+	}
 	if stop.Type == remote.ProcessStopCommand && c == stop.Value {
 		e.SetState(environment.ProcessStoppingState)
 	}

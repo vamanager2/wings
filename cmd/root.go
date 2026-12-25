@@ -270,7 +270,9 @@ func rootCmdRun(cmd *cobra.Command, _ []string) {
 				// is that it was running, but we see that the container process is not currently running.
 				s.Log().Info("detected server is running, re-attaching to process...")
 
-				s.Environment.SetState(environment.ProcessRunningState)
+				if s.Environment.State() == environment.ProcessOfflineState {
+					s.Environment.SetState(environment.ProcessRunningState)
+				}
 				if err := s.Environment.Attach(ctx); err != nil {
 					s.Log().WithField("error", err).Warn("failed to attach to running server environment")
 				}

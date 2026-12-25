@@ -17,10 +17,15 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if dir := os.Getenv("NATIVE_TEST_EXTERNAL"); dir != "" {
+		runExternalServer(dir)
+		return
+	}
 	if path := os.Getenv("NATIVE_TEST_HOLD_LOCK"); path != "" {
 		holdLock(path)
 		return
 	}
+	externalInterval = 20 * time.Millisecond
 	c, err := config.NewAtPath("")
 	if err != nil {
 		panic(err)

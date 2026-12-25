@@ -138,6 +138,20 @@ func (s *Server) StartEventListeners() {
 	}()
 }
 
+// isStartedLine reports whether a console line marks the server as started.
+func (s *Server) isStartedLine(line []byte) bool {
+	startup := s.ProcessConfiguration().Startup
+	if startup.StripAnsi {
+		line = stripAnsiRegex.ReplaceAll(line, nil)
+	}
+	for _, l := range startup.Done {
+		if l.Matches(line) {
+			return true
+		}
+	}
+	return false
+}
+
 var stripAnsiRegex = regexp.MustCompile("[\u001B\u009B][[\\]()#;?]*(?:(?:(?:[a-zA-Z\\d]*(?:;[a-zA-Z\\d]*)*)?\u0007)|(?:(?:\\d{1,4}(?:;\\d{0,4})*)?[\\dA-PRZcf-ntqry=><~]))")
 
 // Custom listener for console output events that will check if the given line

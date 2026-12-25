@@ -67,8 +67,12 @@ func (p *execProcess) Kill() error {
 }
 
 // Usage reads the process's resident memory and CPU time from /proc.
-func (p *execProcess) Usage() (Usage, error) {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(p.cmd.Process.Pid) + "/stat")
+func (p *execProcess) Usage() (Usage, error) { return procUsage(p.cmd.Process.Pid) }
+
+func procPath(pid int, name string) string { return "/proc/" + strconv.Itoa(pid) + "/" + name }
+
+func procUsage(pid int) (Usage, error) {
+	b, err := os.ReadFile(procPath(pid, "stat"))
 	if err != nil {
 		return Usage{}, err
 	}
