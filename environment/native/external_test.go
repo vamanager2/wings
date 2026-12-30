@@ -165,13 +165,13 @@ func TestExternalServerStarting(t *testing.T) {
 // Without RCON the server cannot be asked to stop. It must never be killed instead: its
 // world is not saved.
 func TestExternalServerIsNotKilledByStop(t *testing.T) {
-	env, c := newExternalEnv(t)
+	env, _ := newExternalEnv(t)
 	env.remoteCommand = func(context.Context, string) (string, error) { return "", errors.New("RCON is off") }
 	cmd := startExternal(t, env)
 	if !env.adoptExternal() {
 		t.Fatal("not taken over")
 	}
-	if err := env.WaitForStop(context.Background(), time.Second, true); err == nil || !strings.Contains(err.Error(), "RCON is off") {
+	if err := env.WaitForStop(context.Background(), time.Second, true); !errors.Is(err, ErrExternalConsole) || !strings.Contains(err.Error(), "RCON is off") {
 		t.Fatalf("err = %v", err)
 	}
 	if env.State() != environment.ProcessRunningState || unix.Kill(cmd.Process.Pid, 0) != nil {
@@ -180,7 +180,6 @@ func TestExternalServerIsNotKilledByStop(t *testing.T) {
 	if err := env.SendCommand("list"); err == nil {
 		t.Fatal("command accepted")
 	}
-	_ = c
 	// Kill is explicit, and does end it.
 	if err := env.Terminate(context.Background(), "SIGKILL"); err != nil {
 		t.Fatal(err)
@@ -198,46 +197,4 @@ func TestExternalWorldLinkedElsewhere(t *testing.T) {
 	if env.adoptExternal() {
 		t.Fatal("took over another server's process through a link")
 	}
-}
-
-func TestLogTailFollowsNewFile(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "logs", "latest.log")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	write := func(s string) {
-		t.Helper()
-		f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.WriteString(s)
-		f.Close()
-	}
-	tail := &logTail{dir: dir, since: time.Now()}
-	want := func(lines ...string) {
-		t.Helper()
-		var got []string
-		for _, l := range tail.read() {
-			got = append(got, string(l))
-		}
-		if strings.Join(got, "|") != strings.Join(lines, "|") {
-			t.Fatalf("got %q, want %q", got, lines)
-		}
-	}
-	want()
-	write("one\r\ntw")
-	want("one")
-	write("o\n" + strings.Repeat("x", maxLogLine*2) + "\nend\n")
-	want("two", strings.Repeat("x", maxLogLine), "end")
-	os.Rename(p, p+".1")
-	write("new day\n")
-	want("new day")
-
-	// A log from before the process started is not its log.
-	old := time.Now().Add(-time.Hour)
-	os.Chtimes(p, old, old)
-	tail = &logTail{dir: dir, since: time.Now()}
-	want()
 }

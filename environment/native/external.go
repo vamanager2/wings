@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -43,9 +44,9 @@ const (
 // externalInterval is how often an external process's log is read.
 var externalInterval = 500 * time.Millisecond
 
-// ErrExternalConsole is returned for a command to a server that was started outside
-// the node and cannot be reached over RCON.
-var ErrExternalConsole = errors.Sentinel("the server was started outside VAManager and does not accept commands from it")
+// ErrExternalConsole is returned when a command could not be sent to a server that was
+// started outside the node. The console has already said why.
+var ErrExternalConsole = errors.Sentinel("the server was started outside VAManager and could not be sent a command")
 
 // ExternalProcess is a server process the node did not start.
 type ExternalProcess interface {
@@ -218,7 +219,7 @@ func (e *Environment) sendExternal(command string) error {
 	}
 	if err != nil {
 		e.message("The command was not sent: " + err.Error())
-		return errors.WrapIf(err, "environment/native: could not send the command")
+		return fmt.Errorf("%w: %w", ErrExternalConsole, err)
 	}
 	for _, l := range strings.Split(strings.TrimSpace(reply), "\n") {
 		if l = strings.TrimRight(l, "\r"); l != "" {
