@@ -76,7 +76,8 @@ func setupNodeUpdates(manager *server.Manager) {
 func warnPlayers(manager *server.Manager, msg string) {
 	for _, s := range manager.All() {
 		stop := s.ProcessConfiguration().Stop
-		if s.Environment.State() != environment.ProcessRunningState ||
+		// A server that was started in a terminal keeps running through the update.
+		if s.Environment.State() != environment.ProcessRunningState || s.StartedOutside() ||
 			stop.Type != remote.ProcessStopCommand || strings.TrimSpace(stop.Value) != "stop" {
 			continue
 		}

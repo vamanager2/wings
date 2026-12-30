@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.1.3
+### Added
+* A native Minecraft: Java server started from a terminal (a start.bat in its folder, say) is found and shown like any
+  other: state, console, memory, CPU and uptime. Commands, Stop and Restart need RCON (`enable-rcon` in
+  `server.properties`); without it they are refused and the server is left alone. Stop, Restart and Kill also end the batch
+  file that started it. The node does not stop such a server when it stops or updates, and does not start it by itself.
+
 ## v2.1.2
 ### Added
 * SFTP for nodes connected by tunnel. `vamanager2-gateway` serves SFTP for every node at one address

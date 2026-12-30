@@ -10,6 +10,7 @@ import (
 	"emperror.dev/errors"
 	"github.com/gin-gonic/gin"
 	ws "github.com/gorilla/websocket"
+	"github.com/pterodactyl/wings/environment/native"
 	"github.com/pterodactyl/wings/router/middleware"
 	"github.com/pterodactyl/wings/router/websocket"
 	"github.com/pterodactyl/wings/server"
@@ -205,7 +206,7 @@ func handleServerWebsocket(c *gin.Context, maxConnections int, authTimeout time.
 			if err := handler.HandleInbound(ctx, msg); err != nil {
 				if errors.Is(err, server.ErrSuspended) {
 					cancel()
-				} else {
+				} else if !errors.Is(err, native.ErrExternalConsole) { // the console already says why
 					_ = handler.SendErrorJson(msg, err)
 				}
 			}

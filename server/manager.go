@@ -162,11 +162,15 @@ func (m *Manager) PersistStates() error {
 	return writeStates(m.States())
 }
 
-// States returns the current state of every server.
+// States returns the current state of every server. One that was started outside the
+// node counts as offline: the node must not start it by itself later.
 func (m *Manager) States() map[string]string {
 	states := map[string]string{}
 	for _, s := range m.All() {
 		states[s.ID()] = s.Environment.State()
+		if s.StartedOutside() {
+			states[s.ID()] = environment.ProcessOfflineState
+		}
 	}
 	return states
 }

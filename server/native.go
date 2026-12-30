@@ -2,15 +2,20 @@ package server
 
 import (
 	"context"
+	"io"
+	"net"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
+	"emperror.dev/errors"
 	"github.com/apex/log"
 
 	"github.com/pterodactyl/wings/config"
 	"github.com/pterodactyl/wings/environment"
 	"github.com/pterodactyl/wings/environment/native"
+	"github.com/pterodactyl/wings/minecraft"
 )
 
 var (
@@ -40,21 +45,69 @@ func NativeHomeDirectory(id string) string {
 
 func newNativeEnvironment(s *Server, c *environment.Configuration) *native.Environment {
 	id := s.ID()
-	return native.New(native.Options{
+	env := native.New(native.Options{
 		ID:       s.ID(),
 		Dir:      s.Filesystem().Path(),
 		Home:     NativeHomeDirectory(s.ID()),
 		Host:     nativeHost,
 		Runtimes: nativeRuntimes,
 		MinJava:  func() int { return readNativeJava(id) },
+		Started:  s.isStartedLine,
+		Command:  s.rconCommand,
 	}, &native.Metadata{
 		Image: s.Config().Container.Image,
 		Stop:  s.ProcessConfiguration().Stop,
 	}, c)
+	go env.Watch(s.Context(), externalCheckInterval)
+	return env
+}
+
+// externalCheckInterval is how often a native node looks for a server that was started
+// outside it.
+const externalCheckInterval = 5 * time.Second
+
+// StartedOutside reports whether the server's last process, running or not, was started
+// outside the node (from a terminal).
+func (s *Server) StartedOutside() bool {
+	e, ok := s.Environment.(interface{ WasExternal() bool })
+	return ok && e.WasExternal()
+}
+
+// rconCommand runs a console command over RCON, for a server whose console belongs to
+// the terminal it was started in.
+func (s *Server) rconCommand(ctx context.Context, command string) (string, error) {
+	f, _, err := s.Filesystem().File("server.properties")
+	if err != nil {
+		return "", errors.New("server.properties could not be read, so RCON could not be used")
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return "", errors.New("server.properties could not be read, so RCON could not be used")
+	}
+	p := minecraft.ParseProperties(data)
+	if !p.RconEnabled || p.RconPassword == "" || p.RconPort <= 0 {
+		return "", errors.New("the server was started in a terminal, and VAManager can only reach it over RCON, which is off. " +
+			"Set enable-rcon=true and a long rcon.password in server.properties and restart the server, or use its terminal")
+	}
+	hosts := []string{"127.0.0.1"}
+	if h := minecraft.HostFor(s.Config().Allocations.DefaultMapping.Ip); h != hosts[0] {
+		hosts = append(hosts, h) // server-ip binds RCON to one address
+	}
+	var out string
+	for _, h := range hosts {
+		out, err = minecraft.Rcon(ctx, net.JoinHostPort(h, strconv.Itoa(p.RconPort)), p.RconPassword, command)
+		var dial *net.OpError
+		if err == nil || !errors.As(err, &dial) || dial.Op != "dial" {
+			break
+		}
+	}
+	return out, errors.WrapIf(err, "RCON did not work")
 }
 
 // StopNativeServers stops every running server of a native node, which
-// cannot outlive the node, giving each the timeout to stop by itself. The
+// cannot outlive the node, giving each the timeout to stop by itself. A server
+// that was started outside the node keeps running. The
 // saved states still say which servers were running, so that they start
 // again when the node does.
 func (m *Manager) StopNativeServers(ctx context.Context, timeout time.Duration) {
@@ -64,7 +117,7 @@ func (m *Manager) StopNativeServers(ctx context.Context, timeout time.Duration) 
 	states := m.States()
 	var wg sync.WaitGroup
 	for _, s := range m.All() {
-		if s.Environment.State() == environment.ProcessOfflineState {
+		if s.Environment.State() == environment.ProcessOfflineState || s.StartedOutside() {
 			continue
 		}
 		wg.Add(1)

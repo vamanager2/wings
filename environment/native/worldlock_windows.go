@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -45,12 +46,20 @@ func findLockHolder(path string) (*LockHolder, error) {
 	holder := &LockHolder{}
 	if procs, err := rmFileUsers(path); err == nil {
 		for _, pi := range procs {
-			holder.PID = int(pi.Process.PID)
-			holder.Name = processImageName(pi.Process.PID)
-			if holder.Name == "" {
-				holder.Name = windows.UTF16ToString(pi.AppName[:])
+			h := LockHolder{
+				PID:     int(pi.Process.PID),
+				Name:    processImageName(pi.Process.PID),
+				Started: time.Unix(0, pi.Process.StartTime.Nanoseconds()),
 			}
-			if holder.Name != "" {
+			if h.Name == "" {
+				h.Name = windows.UTF16ToString(pi.AppName[:])
+			}
+			// Everything that has the file open is listed, a backup program too: the
+			// server is the Java process.
+			if holder.PID == 0 || (holder.Name == "" && h.Name != "") || isJava(h.Name) {
+				*holder = h
+			}
+			if isJava(h.Name) {
 				break
 			}
 		}
